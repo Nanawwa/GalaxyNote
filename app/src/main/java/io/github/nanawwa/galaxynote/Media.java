@@ -192,7 +192,8 @@ final class Media {
 
     private void writePdf(OutputStream output, Notebook note, boolean tape) throws IOException {
         Drawing drawing = new Drawing();
-        try (PdfDocument pdf = new PdfDocument()) {
+        PdfDocument pdf = new PdfDocument();
+        try {
             for (int i = 0; i < note.pages.size(); i++) {
                 Notebook.Page page = note.pages.get(i);
                 RectF box = bounds(page, drawing);
@@ -207,6 +208,8 @@ final class Media {
                 }
             }
             pdf.writeTo(output);
+        } finally {
+            pdf.close();
         }
     }
 

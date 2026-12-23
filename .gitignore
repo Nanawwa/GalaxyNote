@@ -9,3 +9,5 @@ local.properties
 *.keystore
 artifacts/
 lint-report-*/
+.analysis-tools/
+.apk-analysis/

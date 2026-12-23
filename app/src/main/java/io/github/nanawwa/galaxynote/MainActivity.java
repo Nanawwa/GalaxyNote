@@ -11,6 +11,8 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -42,6 +44,7 @@ import android.widget.Toast;
 import org.json.JSONException;
 
 import java.io.IOException;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -67,6 +70,7 @@ final class MainActivity extends Activity implements Board.Events {
     private boolean libraryMode = true;
     private boolean searchFavoriteOnly;
     private boolean searchTrash;
+    private String selectedFolder = "";
     private String search = "";
     private LinearLayout root;
     private LinearLayout body;
@@ -78,6 +82,23 @@ final class MainActivity extends Activity implements Board.Events {
     private String selectedTool = "fountain";
     private String shape = "rect";
     private boolean penOnly;
+    private LinearLayout pageStripRow;
+    private HorizontalScrollView pageStripScroll;
+    private MediaRecorder recorder;
+    private File recordingFile;
+    private AlertDialog recordingDialog;
+    private AlertDialog audioListDialog;
+    private TextView recordingTime;
+    private long recordingStartedAt;
+    private MediaPlayer player;
+    private final Runnable recordingTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (recordingTime == null || recorder == null) return;
+            recordingTime.setText(formatDuration(System.currentTimeMillis() - recordingStartedAt));
+            main.postDelayed(this, 500);
+        }
+    };
     private final OnBackInvokedCallback backCallback = this::handleBack;
 
     @Override
@@ -116,6 +137,8 @@ final class MainActivity extends Activity implements Board.Events {
 
     @Override
     protected void onDestroy() {
+        finishRecording(false);
+        releasePlayer();
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }
@@ -165,11 +188,13 @@ final class MainActivity extends Activity implements Board.Events {
         bar.setPadding(dp(10), dp(5), dp(10), dp(5));
         if (editor) {
             addText(bar, "‹", 30, v -> showLibrary(), 48);
+            addText(bar, "▤", 21, v -> pageSidebar(), 48);
             title = addText(bar, current.title, 19, v -> renameNote(), 0);
             title.setTextColor(0xff182029);
             title.setTypeface(null, Typeface.BOLD);
             addText(bar, "⋯", 27, this::editorMenu, 48);
         } else {
+            addText(bar, "☰", 22, v -> librarySidebar(), 48);
             addText(bar, "GalaxyNote", 20, null, 0).setTypeface(null, Typeface.BOLD);
             addText(bar, "⌕", 27, v -> searchDialog(), 48);
             addText(bar, "＋", 27, v -> createNote(), 48);
@@ -184,13 +209,13 @@ final class MainActivity extends Activity implements Board.Events {
         LinearLayout tabs = row();
         tabs.setPadding(dp(10), 0, dp(10), 0);
         addTab(tabs, "全部", !searchFavoriteOnly && !searchTrash, () -> {
-            searchFavoriteOnly = false; searchTrash = false; renderLibrary();
+            searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; renderLibrary();
         });
         addTab(tabs, "收藏", searchFavoriteOnly, () -> {
-            searchFavoriteOnly = true; searchTrash = false; renderLibrary();
+            searchFavoriteOnly = true; searchTrash = false; selectedFolder = ""; renderLibrary();
         });
         addTab(tabs, "回收站", searchTrash, () -> {
-            searchTrash = true; searchFavoriteOnly = false; renderLibrary();
+            searchTrash = true; searchFavoriteOnly = false; selectedFolder = ""; renderLibrary();
         });
         body.addView(tabs, new LinearLayout.LayoutParams(-1, dp(44)));
         renderLibrary();
@@ -217,6 +242,7 @@ final class MainActivity extends Activity implements Board.Events {
             if (!searchFavoriteOnly && searchTrash && note.trashed) {
                 // Trash shows every deleted note.
             } else if (searchFavoriteOnly && !note.favorite) continue;
+            if (!selectedFolder.isEmpty() && !selectedFolder.equals(note.folder)) continue;
             if (!search.isEmpty() && !note.title.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT))) continue;
             result.add(note);
         }
@@ -267,13 +293,13 @@ final class MainActivity extends Activity implements Board.Events {
 
     private void showEditor() {
         base(true);
-        root.addView(editorTools(), 1, new LinearLayout.LayoutParams(-1, dp(54)));
         board = new Board(this, this, (asset, page) -> {
             try { return media.bitmap(asset, page); } catch (IOException error) { return null; }
         });
         loadPage();
         body.addView(board, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(pageStrip(), new LinearLayout.LayoutParams(-1, dp(58)));
+        root.addView(editorTools(), new LinearLayout.LayoutParams(-1, dp(54)));
         root.addView(editorFooter(), new LinearLayout.LayoutParams(-1, dp(48)));
     }
 
@@ -323,6 +349,10 @@ final class MainActivity extends Activity implements Board.Events {
                 shapeMenu(v);
                 return;
             }
+            if (tool.equals("select")) {
+                lassoMenu(v);
+                return;
+            }
             board.setTool(tool);
             board.ink = ink;
             board.width = stroke;
@@ -346,24 +376,32 @@ final class MainActivity extends Activity implements Board.Events {
     }
 
     private View pageStrip() {
-        LinearLayout strip = row();
-        strip.setPadding(dp(8), dp(4), dp(8), dp(4));
-        strip.setBackgroundColor(0xfff0f3f5);
-        Button add = button("＋", v -> addPage(), 46);
-        strip.addView(add);
+        pageStripScroll = new HorizontalScrollView(this);
+        pageStripScroll.setHorizontalScrollBarEnabled(false);
+        rebuildPageStrip();
+        return pageStripScroll;
+    }
+
+    private void rebuildPageStrip() {
+        if (pageStripScroll == null) return;
+        pageStripRow = row();
+        pageStripRow.setPadding(dp(8), dp(4), dp(8), dp(4));
+        pageStripRow.setBackgroundColor(0xfff0f3f5);
+        pageStripRow.addView(button("＋", v -> addPage(), 46));
         for (int i = 0; i < current.pages.size(); i++) {
             int page = i;
-            Button thumbnail = button(String.valueOf(i + 1), v -> {
+            Notebook.Page model = current.pages.get(i);
+            String label = (model.bookmarked ? "★ " : "") + (i + 1);
+            Button thumbnail = button(label, v -> {
                 currentPage = page;
                 loadPage();
-            }, 46);
+                rebuildPageStrip();
+            }, 54);
             thumbnail.setTextColor(i == currentPage ? 0xff0b7cad : 0xff45515a);
-            strip.addView(thumbnail);
+            pageStripRow.addView(thumbnail);
         }
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        scroll.addView(strip);
-        return scroll;
+        pageStripScroll.removeAllViews();
+        pageStripScroll.addView(pageStripRow);
     }
 
     private View editorFooter() {
@@ -375,7 +413,8 @@ final class MainActivity extends Activity implements Board.Events {
         Button redo = button("↷", v -> { board.redo(); saveAsync(); }, 44);
         redo.setEnabled(board != null && board.canRedo());
         footer.addView(redo);
-        status = addText(footer, "钢笔", 13, v -> inkMenu(), 0);
+        status = addText(footer, "钢笔", 13,
+                v -> board != null && board.hasSelection() ? selectionMenu(v) : inkMenu(), 0);
         status.setGravity(Gravity.CENTER_VERTICAL);
         footer.addView(status, new LinearLayout.LayoutParams(0, -1, 1));
         Button more = button("工具", v -> editorMenu(v), 58);
@@ -453,6 +492,43 @@ final class MainActivity extends Activity implements Board.Events {
         menu.show();
     }
 
+    private void librarySidebar() {
+        ArrayList<String> items = new ArrayList<>();
+        items.add("全部笔记");
+        items.add("收藏");
+        items.add("回收站");
+        for (String folder : library.folders) items.add("文件夹 · " + folder);
+        items.add("新建文件夹");
+        items.add("设置");
+        new AlertDialog.Builder(this).setTitle("笔记库")
+                .setItems(items.toArray(new String[0]), (dialog, which) -> {
+                    if (which == 0) {
+                        searchFavoriteOnly = false;
+                        searchTrash = false;
+                        selectedFolder = "";
+                    } else if (which == 1) {
+                        searchFavoriteOnly = true;
+                        searchTrash = false;
+                        selectedFolder = "";
+                    } else if (which == 2) {
+                        searchFavoriteOnly = false;
+                        searchTrash = true;
+                        selectedFolder = "";
+                    } else if (which < library.folders.size() + 3) {
+                        searchFavoriteOnly = false;
+                        searchTrash = false;
+                        selectedFolder = library.folders.get(which - 3);
+                    } else if (which == library.folders.size() + 3) {
+                        folderDialog();
+                        return;
+                    } else {
+                        settingsDialog();
+                        return;
+                    }
+                    renderLibrary();
+                }).show();
+    }
+
     private void libraryMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("从 PDF / 图片 / GalaxyNote 导入").setOnMenuItemClickListener(item -> {
@@ -497,8 +573,16 @@ final class MainActivity extends Activity implements Board.Events {
             layersDialog();
             return true;
         });
+        menu.getMenu().add("页面目录").setOnMenuItemClickListener(item -> {
+            pageSidebar();
+            return true;
+        });
         menu.getMenu().add("录音").setOnMenuItemClickListener(item -> {
             startRecording();
+            return true;
+        });
+        menu.getMenu().add("录音列表").setOnMenuItemClickListener(item -> {
+            recordingsDialog();
             return true;
         });
         menu.getMenu().add("关于").setOnMenuItemClickListener(item -> {
@@ -524,11 +608,226 @@ final class MainActivity extends Activity implements Board.Events {
     private int exportPage;
 
     private void startRecording() {
+        if (recorder != null) {
+            Toast.makeText(this, "录音正在进行", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, RECORD_AUDIO);
             return;
         }
-        Toast.makeText(this, "录音入口已准备，完整的录音导出将在下一版本接入", Toast.LENGTH_LONG).show();
+        try {
+            recordingFile = library.asset(Notebook.id() + ".m4a");
+            MediaRecorder active = new MediaRecorder();
+            active.setAudioSource(MediaRecorder.AudioSource.MIC);
+            active.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            active.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            active.setAudioEncodingBitRate(128000);
+            active.setAudioSamplingRate(44100);
+            active.setOutputFile(recordingFile.getPath());
+            active.prepare();
+            active.start();
+            recorder = active;
+            recordingStartedAt = System.currentTimeMillis();
+            showRecordingDialog();
+            main.post(recordingTicker);
+        } catch (Exception error) {
+            if (recorder != null) recorder.reset();
+            if (recorder != null) recorder.release();
+            recorder = null;
+            deleteRecordingFile();
+            Toast.makeText(this, "无法开始录音", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showRecordingDialog() {
+        LinearLayout form = column();
+        form.setPadding(dp(24), dp(8), dp(24), 0);
+        recordingTime = addText(form, "00:00", 28, null, -1);
+        recordingTime.setGravity(Gravity.CENTER);
+        TextView hint = addText(form, "录音会关联到当前页面", 14, null, -1);
+        hint.setGravity(Gravity.CENTER);
+        recordingDialog = new AlertDialog.Builder(this).setTitle("正在录音")
+                .setView(form)
+                .setNegativeButton("取消录音", (dialog, which) -> finishRecording(false))
+                .setPositiveButton("停止并保存", (dialog, which) -> finishRecording(true))
+                .create();
+        recordingDialog.setCanceledOnTouchOutside(false);
+        recordingDialog.setOnDismissListener(dialog -> {
+            if (recorder != null) finishRecording(false);
+        });
+        recordingDialog.show();
+    }
+
+    private void finishRecording(boolean keep) {
+        main.removeCallbacks(recordingTicker);
+        MediaRecorder active = recorder;
+        recorder = null;
+        boolean saved = keep;
+        if (active != null) {
+            try {
+                if (keep) active.stop();
+                else saved = false;
+            } catch (RuntimeException error) {
+                saved = false;
+            } finally {
+                active.reset();
+                active.release();
+            }
+        }
+        if (recordingDialog != null && recordingDialog.isShowing()) {
+            recordingDialog.setOnDismissListener(null);
+            recordingDialog.dismiss();
+        }
+        recordingDialog = null;
+        recordingTime = null;
+        if (saved && recordingFile != null && recordingFile.exists() && current != null) {
+            String name = "录音 " + (current.recordings.size() + 1);
+            current.recordings.add(new Notebook.Recording(recordingFile.getName(), name, currentPage));
+            current.modified = System.currentTimeMillis();
+            saveAsync();
+            Toast.makeText(this, "录音已保存", Toast.LENGTH_SHORT).show();
+        } else {
+            deleteRecordingFile();
+        }
+        recordingFile = null;
+    }
+
+    private void deleteRecordingFile() {
+        if (recordingFile == null) return;
+        if (recordingFile.exists() && !recordingFile.delete()) {
+            recordingFile.deleteOnExit();
+        }
+    }
+
+    private String formatDuration(long elapsed) {
+        long seconds = Math.max(0, elapsed / 1000);
+        return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
+    }
+
+    private void releasePlayer() {
+        if (player == null) return;
+        player.release();
+        player = null;
+    }
+
+    private void recordingsDialog() {
+        if (audioListDialog != null && audioListDialog.isShowing()) audioListDialog.dismiss();
+        if (current.recordings.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("录音列表").setMessage("当前笔记没有录音")
+                    .setPositiveButton("好", null).show();
+            return;
+        }
+        LinearLayout list = column();
+        for (int i = 0; i < current.recordings.size(); i++) {
+            int index = i;
+            Notebook.Recording recording = current.recordings.get(i);
+            LinearLayout row = row();
+            TextView name = addText(row, recording.title() + " · 第" + (recording.page() + 1) + "页",
+                    15, v -> playRecording(recording), 0);
+            name.setPadding(dp(12), 0, dp(4), 0);
+            row.addView(button("导出", v -> exportRecording(index), 62));
+            row.addView(button("删除", v -> {
+                deleteRecording(index);
+                recordingsDialog();
+            }, 62));
+            list.addView(row, new LinearLayout.LayoutParams(-1, dp(52)));
+        }
+        audioListDialog = new AlertDialog.Builder(this).setTitle("录音列表")
+                .setView(list)
+                .setNegativeButton("关闭", null).create();
+        audioListDialog.setOnDismissListener(dialog -> audioListDialog = null);
+        audioListDialog.show();
+    }
+
+    private void exportRecording(int index) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("audio/mp4");
+        intent.putExtra(Intent.EXTRA_TITLE, current.recordings.get(index).title() + ".m4a");
+        exportFormat = "audio";
+        exportPage = index;
+        exportTape = false;
+        startActivityForResult(intent, PICK_EXPORT);
+    }
+
+    private void deleteRecording(int index) {
+        Notebook.Recording recording = current.recordings.remove(index);
+        try {
+            File file = library.asset(recording.asset());
+            if (file.exists() && !file.delete()) file.deleteOnExit();
+        } catch (IOException ignored) {
+            // The notebook stays valid even if an already missing asset cannot be removed.
+        }
+        saveAsync();
+    }
+
+    private void playRecording(Notebook.Recording recording) {
+        try {
+            releasePlayer();
+            File file = library.asset(recording.asset());
+            player = new MediaPlayer();
+            player.setDataSource(file.getPath());
+            player.setOnCompletionListener(done -> releasePlayer());
+            player.prepare();
+            player.start();
+            Toast.makeText(this, "正在播放 · " + recording.title(), Toast.LENGTH_SHORT).show();
+        } catch (Exception error) {
+            releasePlayer();
+            Toast.makeText(this, "录音无法播放", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void selectionMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("复制选区").setOnMenuItemClickListener(item -> {
+            board.editSelection(true);
+            saveAsync();
+            return true;
+        });
+        menu.getMenu().add("删除选区").setOnMenuItemClickListener(item -> {
+            board.editSelection(false);
+            saveAsync();
+            return true;
+        });
+        menu.getMenu().add("取消选择").setOnMenuItemClickListener(item -> {
+            board.clearSelection();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void lassoMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("自由套索").setOnMenuItemClickListener(item -> {
+            selectedTool = "select";
+            board.setTool("select");
+            status.setText("自由套索");
+            refreshTools();
+            return true;
+        });
+        menu.getMenu().add("矩形套索").setOnMenuItemClickListener(item -> {
+            selectedTool = "select";
+            board.setTool("selectRect");
+            status.setText("矩形套索");
+            refreshTools();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void pageSidebar() {
+        String[] items = new String[current.pages.size()];
+        for (int i = 0; i < current.pages.size(); i++) {
+            Notebook.Page page = current.pages.get(i);
+            String name = page.title.isEmpty() ? "未命名页面" : page.title;
+            items[i] = (page.bookmarked ? "★ " : "") + "第" + (i + 1) + "页 · " + name;
+        }
+        new AlertDialog.Builder(this).setTitle("页面目录")
+                .setItems(items, (dialog, which) -> {
+                    currentPage = which;
+                    showEditor();
+                }).setNegativeButton("关闭", null).show();
     }
 
     private void promptText() {
@@ -553,7 +852,12 @@ final class MainActivity extends Activity implements Board.Events {
         new AlertDialog.Builder(this).setTitle("重命名笔记").setView(input)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (d, w) -> {
                     String text = input.getText().toString().trim();
-                    if (!text.isEmpty()) { current.title = text; title.setText(text); saveAsync(); }
+                    if (!text.isEmpty()) {
+                        current.title = text;
+                        if (title != null) title.setText(text);
+                        saveAsync();
+                        if (libraryMode) renderLibrary();
+                    }
                 }).show();
     }
 
@@ -617,7 +921,11 @@ final class MainActivity extends Activity implements Board.Events {
         new AlertDialog.Builder(this).setTitle("新建文件夹").setView(input)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (d, w) -> {
                     String name = input.getText().toString().trim();
-                    if (!name.isEmpty() && !library.folders.contains(name)) { library.folders.add(name); saveAsync(); }
+                    if (!name.isEmpty() && !library.folders.contains(name)) {
+                        library.folders.add(name);
+                        saveAsync();
+                        if (libraryMode) renderLibrary();
+                    }
                 }).show();
     }
 
@@ -663,24 +971,64 @@ final class MainActivity extends Activity implements Board.Events {
 
     private void pageSettings() {
         Notebook.Page page = current.pages.get(currentPage);
+        LinearLayout form = column();
+        EditText pageTitle = new EditText(this);
+        pageTitle.setHint("页面标题，用于目录");
+        pageTitle.setText(page.title);
+        form.addView(pageTitle);
         Spinner paper = new Spinner(this);
         paper.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
                 new String[]{"空白", "点阵", "横线", "方格", "康奈尔", "五线谱", "等距", "日计划"}));
         paper.setSelection(Math.max(0, List.of(Drawing.PAPERS).indexOf(page.paper)));
-        new AlertDialog.Builder(this).setTitle("页面纸张").setView(paper)
+        form.addView(paper);
+        CheckBox infinite = new CheckBox(this);
+        infinite.setText("无限画布");
+        infinite.setChecked(page.infinite);
+        form.addView(infinite);
+        CheckBox bookmarked = new CheckBox(this);
+        bookmarked.setText("加入页面目录书签");
+        bookmarked.setChecked(page.bookmarked);
+        form.addView(bookmarked);
+        new AlertDialog.Builder(this).setTitle("页面设置").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("应用", (d, w) -> {
-                    page.paper = Drawing.PAPERS[paper.getSelectedItemPosition()]; board.setPage(page); saveAsync();
+                    page.title = pageTitle.getText().toString().trim();
+                    page.paper = Drawing.PAPERS[paper.getSelectedItemPosition()];
+                    page.infinite = infinite.isChecked();
+                    page.bookmarked = bookmarked.isChecked();
+                    board.setPage(page);
+                    rebuildPageStrip();
+                    saveAsync();
                 }).show();
     }
 
     private void layersDialog() {
         LinearLayout list = column();
-        for (Notebook.Layer layer : current.pages.get(currentPage).layers) {
-            CheckBox row = new CheckBox(this);
-            row.setText(layer.name + (layer.locked ? " · 已锁定" : ""));
-            row.setChecked(layer.visible);
-            row.setOnCheckedChangeListener((button, checked) -> { layer.visible = checked; board.invalidate(); });
-            list.addView(row);
+        for (int i = current.pages.get(currentPage).layers.size() - 1; i >= 0; i--) {
+            Notebook.Layer layer = current.pages.get(currentPage).layers.get(i);
+            LinearLayout layerRow = row();
+            Button select = button(layer.name, v -> {
+                board.selectLayer(layer);
+                status.setText("图层 · " + layer.name);
+            }, 92);
+            layerRow.addView(select);
+            CheckBox visible = new CheckBox(this);
+            visible.setText("显示");
+            visible.setChecked(layer.visible);
+            visible.setOnCheckedChangeListener((button, checked) -> {
+                layer.visible = checked;
+                board.invalidate();
+                saveAsync();
+            });
+            layerRow.addView(visible, new LinearLayout.LayoutParams(0, -1, 1));
+            CheckBox locked = new CheckBox(this);
+            locked.setText("锁定");
+            locked.setChecked(layer.locked);
+            locked.setOnCheckedChangeListener((button, checked) -> {
+                layer.locked = checked;
+                saveAsync();
+            });
+            layerRow.addView(locked, new LinearLayout.LayoutParams(0, -1, 1));
+            list.addView(layerRow);
         }
         new AlertDialog.Builder(this).setTitle("图层").setView(list)
                 .setNegativeButton("关闭", null).setPositiveButton("新增图层", (d, w) -> {
@@ -729,6 +1077,17 @@ final class MainActivity extends Activity implements Board.Events {
     @Override
     public void layerUnavailable() {
         Toast.makeText(this, "当前图层不可编辑", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != RECORD_AUDIO) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            startRecording();
+        } else {
+            Toast.makeText(this, "需要麦克风权限才能录音", Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override

@@ -16,6 +16,7 @@ The project is an independent implementation inspired by the interaction pattern
 - Dot, ruled, grid, Cornell, music, isometric and daily planning paper
 - Multiple pages and layers
 - Image and multi page PDF import
+- Foreground microphone recording with playback and M4A export
 - PNG, PDF and `.galaxynote` archive export
 - Offline first storage with atomic saves
 

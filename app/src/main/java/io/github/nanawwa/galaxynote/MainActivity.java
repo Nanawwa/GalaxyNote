@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -17,6 +18,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -107,6 +109,7 @@ public final class MainActivity extends Activity implements Board.Events {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         Window window = getWindow();
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
         window.setStatusBarColor(0xfff7f9fa);
         window.setNavigationBarColor(0xfff7f9fa);
         int systemUi = 0;
@@ -176,7 +179,16 @@ public final class MainActivity extends Activity implements Board.Events {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xfff7f9fa);
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+                Insets insets = windowInsets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+                return windowInsets;
+            });
+        }
         setContentView(root);
+        root.requestApplyInsets();
         root.addView(topBar(editor), new LinearLayout.LayoutParams(-1, dp(58)));
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -209,13 +221,13 @@ public final class MainActivity extends Activity implements Board.Events {
         LinearLayout tabs = row();
         tabs.setPadding(dp(10), 0, dp(10), 0);
         addTab(tabs, "全部", !searchFavoriteOnly && !searchTrash, () -> {
-            searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; renderLibrary();
+            searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; showLibrary();
         });
         addTab(tabs, "收藏", searchFavoriteOnly, () -> {
-            searchFavoriteOnly = true; searchTrash = false; selectedFolder = ""; renderLibrary();
+            searchFavoriteOnly = true; searchTrash = false; selectedFolder = ""; showLibrary();
         });
         addTab(tabs, "回收站", searchTrash, () -> {
-            searchTrash = true; searchFavoriteOnly = false; selectedFolder = ""; renderLibrary();
+            searchTrash = true; searchFavoriteOnly = false; selectedFolder = ""; showLibrary();
         });
         body.addView(tabs, new LinearLayout.LayoutParams(-1, dp(44)));
         renderLibrary();
@@ -260,22 +272,25 @@ public final class MainActivity extends Activity implements Board.Events {
         card.setBackground(background);
         card.setOnClickListener(v -> openNote(note));
         TextView cover = addText(card, "✦", 28, null, 64);
+        cover.getLayoutParams().height = dp(48);
         cover.setGravity(Gravity.CENTER);
         cover.setTextColor(note.cover);
         LinearLayout info = column();
-        TextView name = addText(info, note.title, 17, null, 0);
+        TextView name = addText(info, note.title, 17, null, -1);
         name.setTypeface(null, Typeface.BOLD);
-        addText(info, note.pages.size() + " 页 · " + ago(note.modified), 13, null, 0).setTextColor(0xff68747e);
-        if (!note.tags.isEmpty()) addText(info, "#" + note.tags, 12, null, 0).setTextColor(0xff218ac0);
+        addText(info, note.pages.size() + " 页 · " + ago(note.modified), 13, null, -1).setTextColor(0xff68747e);
+        if (!note.tags.isEmpty()) addText(info, "#" + note.tags, 12, null, -1).setTextColor(0xff218ac0);
         card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
         TextView star = addText(card, note.favorite ? "★" : "☆", 25, v -> {
             note.favorite = !note.favorite;
             note.modified = System.currentTimeMillis();
             saveAsync(); renderLibrary();
         }, 44);
+        star.getLayoutParams().height = dp(48);
         star.setGravity(Gravity.CENTER);
         star.setTextColor(note.favorite ? 0xffe0a32f : 0xff9ba7ae);
         TextView more = addText(card, "⋯", 24, v -> noteMenu(note, v), 44);
+        more.getLayoutParams().height = dp(48);
         more.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.setMargins(0, 0, 0, dp(10));
@@ -420,7 +435,6 @@ public final class MainActivity extends Activity implements Board.Events {
             else inkMenu();
         }, 0);
         status.setGravity(Gravity.CENTER_VERTICAL);
-        footer.addView(status, new LinearLayout.LayoutParams(0, -1, 1));
         Button more = button("工具", v -> editorMenu(v), 58);
         footer.addView(more);
         return footer;
@@ -460,6 +474,7 @@ public final class MainActivity extends Activity implements Board.Events {
         view.setPadding(dp(8), 0, dp(8), 0);
         if (listener != null) view.setOnClickListener(listener);
         if (width > 0) parent.addView(view, new LinearLayout.LayoutParams(dp(width), -1));
+        else if (width < 0) parent.addView(view, new LinearLayout.LayoutParams(-1, -2));
         else parent.addView(view, new LinearLayout.LayoutParams(0, -1, 1));
         return view;
     }

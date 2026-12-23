@@ -8,7 +8,10 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
@@ -308,6 +311,16 @@ final class MainActivity extends Activity implements Board.Events {
         toolRow.setPadding(dp(6), dp(4), dp(6), dp(4));
         toolRow.setBackgroundColor(0xffffffff);
         toolRow.setGravity(Gravity.CENTER_VERTICAL);
+        Button undo = button("↶", v -> {
+            board.undo();
+            saveAsync();
+        }, 44);
+        Button redo = button("↷", v -> {
+            board.redo();
+            saveAsync();
+        }, 44);
+        toolRow.addView(undo);
+        toolRow.addView(redo);
         String[] tools = {"fountain", "pen", "marker", "pencil", "brush", "erase", "partial", "select", "shape", "text", "image", "tape", "read", "hand"};
         for (String tool : tools) {
             String label = switch (tool) {
@@ -390,15 +403,13 @@ final class MainActivity extends Activity implements Board.Events {
         pageStripRow.addView(button("＋", v -> addPage(), 46));
         for (int i = 0; i < current.pages.size(); i++) {
             int page = i;
-            Notebook.Page model = current.pages.get(i);
-            String label = (model.bookmarked ? "★ " : "") + (i + 1);
-            Button thumbnail = button(label, v -> {
+            PageThumbnail thumbnail = new PageThumbnail(current.pages.get(i), i, i == currentPage);
+            thumbnail.setOnClickListener(v -> {
                 currentPage = page;
                 loadPage();
                 rebuildPageStrip();
-            }, 54);
-            thumbnail.setTextColor(i == currentPage ? 0xff0b7cad : 0xff45515a);
-            pageStripRow.addView(thumbnail);
+            });
+            pageStripRow.addView(thumbnail, new LinearLayout.LayoutParams(dp(54), dp(50)));
         }
         pageStripScroll.removeAllViews();
         pageStripScroll.addView(pageStripRow);
@@ -407,12 +418,6 @@ final class MainActivity extends Activity implements Board.Events {
     private View editorFooter() {
         LinearLayout footer = row();
         footer.setPadding(dp(8), dp(2), dp(8), dp(2));
-        Button undo = button("↶", v -> { board.undo(); saveAsync(); }, 44);
-        undo.setEnabled(board != null && board.canUndo());
-        footer.addView(undo);
-        Button redo = button("↷", v -> { board.redo(); saveAsync(); }, 44);
-        redo.setEnabled(board != null && board.canRedo());
-        footer.addView(redo);
         status = addText(footer, "钢笔", 13, v -> {
             if (board != null && board.hasSelection()) selectionMenu(v);
             else inkMenu();
@@ -1052,6 +1057,51 @@ final class MainActivity extends Activity implements Board.Events {
 
     private int dp(float value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private final class PageThumbnail extends View {
+        private final Drawing thumbnailDrawing = new Drawing();
+        private final Notebook.Page page;
+        private final int number;
+        private final boolean selected;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        PageThumbnail(Notebook.Page page, int number, boolean selected) {
+            super(MainActivity.this);
+            this.page = page;
+            this.number = number;
+            this.selected = selected;
+            setContentDescription("第" + (number + 1) + "页缩略图");
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float footer = dp(14);
+            float scale = Math.min((getWidth() - dp(6)) / (float) page.width,
+                    (getHeight() - footer - dp(4)) / (float) page.height);
+            scale = Math.max(.01f, scale);
+            float left = (getWidth() - page.width * scale) * .5f;
+            float top = dp(2);
+            int saved = canvas.save();
+            canvas.translate(left, top);
+            canvas.scale(scale, scale);
+            thumbnailDrawing.page(canvas, page, new RectF(0, 0, page.width, page.height),
+                    (asset, pageIndex) -> media.cached(asset, pageIndex), true);
+            canvas.restoreToCount(saved);
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(selected ? 2 : 1));
+            paint.setColor(selected ? 0xff0b7cad : 0xffc5cdd2);
+            canvas.drawRoundRect(new RectF(dp(1), dp(1), getWidth() - dp(1),
+                    getHeight() - footer), dp(3), dp(3), paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTextSize(dp(11));
+            paint.setColor(selected ? 0xff0b7cad : 0xff45515a);
+            paint.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText((page.bookmarked ? "★ " : "") + (number + 1),
+                    getWidth() * .5f, getHeight() - dp(3), paint);
+        }
     }
 
     private static final class ScrollViewCompat extends android.widget.ScrollView {

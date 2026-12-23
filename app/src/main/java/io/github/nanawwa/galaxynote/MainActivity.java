@@ -291,7 +291,7 @@ public final class MainActivity extends Activity implements Board.Events {
         LinearLayout nav = column();
         nav.setPadding(dp(12), dp(16), dp(12), dp(16));
         nav.setBackgroundColor(PANEL);
-        TextView searchButton = addNavItem(nav, "⌕  搜索", false, this::searchDialog);
+        TextView searchButton = addNavItem(nav, "⌕  搜索", false, v -> searchDialog());
         searchButton.setTextSize(17);
         addNavItem(nav, "▤  全部笔记", !searchFavoriteOnly && !searchTrash && selectedFolder.isEmpty(), v -> {
             searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; showLibrary();

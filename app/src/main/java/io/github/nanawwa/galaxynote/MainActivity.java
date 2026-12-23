@@ -84,6 +84,7 @@ public final class MainActivity extends Activity implements Board.Events {
     private boolean searchFavoriteOnly;
     private boolean searchTrash;
     private String selectedFolder = "";
+    private String selectedTag = "";
     private String search = "";
     private LinearLayout root;
     private LinearLayout body;
@@ -208,7 +209,19 @@ public final class MainActivity extends Activity implements Board.Events {
         LinearLayout bar = row();
         bar.setPadding(dp(8), dp(4), dp(8), dp(4));
         bar.setBackgroundColor(PANEL);
-        if (editor) {
+        if (editor && displayWidthDp() < 900) {
+            addToolbarIcon(bar, "‹", "返回笔记库", v -> showLibrary());
+            addToolbarIcon(bar, "▤", "页面目录", v -> pageSidebar());
+            title = addText(bar, current.title, 17, v -> renameNote(), 0);
+            title.setTextColor(TEXT);
+            title.setTypeface(null, Typeface.BOLD);
+            addToolbarIcon(bar, "✎", "书写模式", v -> {
+                selectedTool = "fountain";
+                board.setTool("fountain");
+                refreshTools();
+            });
+            addToolbarIcon(bar, "⋯", "更多", this::editorMenu);
+        } else if (editor) {
             addToolbarIcon(bar, "‹", "返回笔记库", v -> showLibrary());
             addToolbarIcon(bar, "☁", "同步和备份", v -> Toast.makeText(this, "云同步将在本机版中使用导出文件完成", Toast.LENGTH_SHORT).show());
             addToolbarIcon(bar, "▣", "拍照插入", v -> pickImage());
@@ -245,14 +258,14 @@ public final class MainActivity extends Activity implements Board.Events {
         LinearLayout tabs = row();
         tabs.setPadding(dp(10), 0, dp(10), 0);
         tabs.setBackgroundColor(PANEL);
-        addTab(tabs, "全部笔记", !searchFavoriteOnly && !searchTrash, () -> {
-            searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; showLibrary();
+        addTab(tabs, "全部", !searchFavoriteOnly && !searchTrash, () -> {
+            searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; selectedTag = ""; showLibrary();
         });
         addTab(tabs, "收藏", searchFavoriteOnly, () -> {
-            searchFavoriteOnly = true; searchTrash = false; selectedFolder = ""; showLibrary();
+            searchFavoriteOnly = true; searchTrash = false; selectedFolder = ""; selectedTag = ""; showLibrary();
         });
         addTab(tabs, "回收站", searchTrash, () -> {
-            searchTrash = true; searchFavoriteOnly = false; selectedFolder = ""; showLibrary();
+            searchTrash = true; searchFavoriteOnly = false; selectedFolder = ""; selectedTag = ""; showLibrary();
         });
         body.addView(tabs, new LinearLayout.LayoutParams(-1, dp(44)));
         renderLibrary();
@@ -271,7 +284,9 @@ public final class MainActivity extends Activity implements Board.Events {
         heading.setTypeface(null, Typeface.BOLD);
 
         android.widget.GridLayout grid = new android.widget.GridLayout(this);
-        grid.setColumnCount(4);
+        float density = getResources().getDisplayMetrics().density;
+        int availableColumns = (int) (getResources().getDisplayMetrics().widthPixels / density) - 188 - 32;
+        grid.setColumnCount(Math.max(1, Math.min(8, availableColumns / 166)));
         grid.setUseDefaultMargins(false);
         for (Notebook note : filteredNotes()) grid.addView(noteCard(note));
         if (grid.getChildCount() == 0) {
@@ -294,29 +309,43 @@ public final class MainActivity extends Activity implements Board.Events {
         TextView searchButton = addNavItem(nav, "⌕  搜索", false, v -> searchDialog());
         searchButton.setTextSize(17);
         addNavItem(nav, "▤  全部笔记", !searchFavoriteOnly && !searchTrash && selectedFolder.isEmpty(), v -> {
-            searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; showLibrary();
+            searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; selectedTag = ""; showLibrary();
         });
         addNavItem(nav, "★  收藏", searchFavoriteOnly, v -> {
-            searchFavoriteOnly = true; searchTrash = false; selectedFolder = ""; showLibrary();
+            searchFavoriteOnly = true; searchTrash = false; selectedFolder = ""; selectedTag = ""; showLibrary();
         });
         addNavItem(nav, "⌁  未分类", false, v -> {
-            searchFavoriteOnly = false; searchTrash = false; selectedFolder = "__uncategorized__"; renderLibrary();
+            searchFavoriteOnly = false; searchTrash = false; selectedFolder = "__uncategorized__"; selectedTag = ""; renderLibrary();
         });
         addNavItem(nav, "▱  回收站", searchTrash, v -> {
-            searchFavoriteOnly = false; searchTrash = true; selectedFolder = ""; showLibrary();
+            searchFavoriteOnly = false; searchTrash = true; selectedFolder = ""; selectedTag = ""; showLibrary();
         });
         addNavItem(nav, "＋  文件夹", false, v -> folderDialog());
         for (String folder : library.folders) {
             addNavItem(nav, "   " + folder, folder.equals(selectedFolder), v -> {
-                searchFavoriteOnly = false; searchTrash = false; selectedFolder = folder; renderLibrary();
+                searchFavoriteOnly = false; searchTrash = false; selectedFolder = folder; selectedTag = ""; renderLibrary();
             });
         }
-        addNavItem(nav, "#  标签", false, v -> {
-            Notebook target = current;
-            if (target == null && !library.notes.isEmpty()) target = library.notes.get(0);
-            if (target == null) Toast.makeText(this, "请先创建笔记", Toast.LENGTH_SHORT).show();
-            else metadataDialog(target);
+        ArrayList<String> tags = new ArrayList<>();
+        for (Notebook note : library.notes) {
+            for (String tag : note.tags.split(",")) {
+                String value = tag.trim();
+                if (!value.isEmpty() && !tags.contains(value)) tags.add(value);
+            }
+        }
+        addNavItem(nav, "#  标签", selectedTag.isEmpty(), v -> {
+            selectedTag = "";
+            renderLibrary();
         });
+        for (String tag : tags) {
+            addNavItem(nav, "   # " + tag, selectedTag.equals(tag), v -> {
+                searchFavoriteOnly = false;
+                searchTrash = false;
+                selectedFolder = "";
+                selectedTag = tag;
+                renderLibrary();
+            });
+        }
         Space spacer = new Space(this);
         nav.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));
         addNavItem(nav, "⚙  设置", false, v -> settingsDialog());
@@ -342,11 +371,19 @@ public final class MainActivity extends Activity implements Board.Events {
             if ("__uncategorized__".equals(selectedFolder) && !note.folder.isEmpty()) continue;
             if (!selectedFolder.isEmpty() && !"__uncategorized__".equals(selectedFolder)
                     && !selectedFolder.equals(note.folder)) continue;
+            if (!selectedTag.isEmpty() && !hasTag(note, selectedTag)) continue;
             if (!search.isEmpty() && !note.title.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT))) continue;
             result.add(note);
         }
         result.sort(Comparator.comparingLong((Notebook n) -> n.modified).reversed());
         return result;
+    }
+
+    private boolean hasTag(Notebook note, String selected) {
+        for (String tag : note.tags.split(",")) {
+            if (tag.trim().equalsIgnoreCase(selected)) return true;
+        }
+        return false;
     }
 
     private View noteCard(Notebook note) {
@@ -358,7 +395,7 @@ public final class MainActivity extends Activity implements Board.Events {
         background.setCornerRadius(dp(7));
         card.setBackground(background);
         card.setOnClickListener(v -> openNote(note));
-        PageThumbnail preview = new PageThumbnail(note.pages.get(0), 0, false);
+        PageThumbnail preview = new PageThumbnail(note.pages.get(0), -1, false);
         preview.setBackgroundColor(Color.WHITE);
         card.addView(preview, new LinearLayout.LayoutParams(dp(136), dp(166)));
         TextView name = addText(card, note.title, 14, null, -1);
@@ -1024,14 +1061,34 @@ public final class MainActivity extends Activity implements Board.Events {
     }
 
     private void createNote() {
+        new AlertDialog.Builder(this).setTitle("新建笔记")
+                .setItems(new String[]{"新建笔记", "无界笔记", "导入文件", "快捷笔记"}, (dialog, which) -> {
+                    if (which == 2) {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.setType("*/*");
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                                "application/pdf", "application/vnd.ms-powerpoint", "application/msword",
+                                "application/epub+zip", "image/*", "application/zip"});
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        startActivityForResult(intent, PICK_IMPORT);
+                    } else {
+                        createNamedNote(which == 1);
+                    }
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void createNamedNote(boolean infinite) {
         EditText input = new EditText(this);
-        input.setHint("笔记名称");
-        new AlertDialog.Builder(this).setTitle("新建笔记").setView(input)
+        input.setHint(infinite ? "无界笔记名称" : "笔记名称");
+        new AlertDialog.Builder(this).setTitle(infinite ? "新建无界笔记" : "新建笔记").setView(input)
                 .setNegativeButton("取消", null).setPositiveButton("创建", (d, w) -> {
                     String name = input.getText().toString().trim();
                     Notebook note = new Notebook(name.isEmpty() ? "未命名笔记" : name);
                     note.cover = Notebook.COVERS[library.notes.size() % Notebook.COVERS.length];
-                    note.pages.add(new Notebook.Page());
+                    Notebook.Page page = new Notebook.Page();
+                    page.infinite = infinite;
+                    if (infinite) page.paper = "blank";
+                    note.pages.add(page);
                     library.notes.add(note);
                     saveAsync();
                     openNote(note);
@@ -1214,6 +1271,11 @@ public final class MainActivity extends Activity implements Board.Events {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
+    private int displayWidthDp() {
+        return Math.round(getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density);
+    }
+
     private final class PageThumbnail extends View {
         private final Drawing thumbnailDrawing = new Drawing();
         private final Notebook.Page page;
@@ -1254,8 +1316,10 @@ public final class MainActivity extends Activity implements Board.Events {
             paint.setTextSize(dp(11));
             paint.setColor(selected ? 0xff0b7cad : 0xff45515a);
             paint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText((page.bookmarked ? "★ " : "") + (number + 1),
-                    getWidth() * .5f, getHeight() - dp(3), paint);
+            if (number >= 0) {
+                canvas.drawText((page.bookmarked ? "★ " : "") + (number + 1),
+                        getWidth() * .5f, getHeight() - dp(3), paint);
+            }
         }
     }
 

@@ -1,0 +1,771 @@
+package io.github.nanawwa.galaxynote;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONException;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+final class MainActivity extends Activity implements Board.Events {
+    private static final int PICK_IMPORT = 40;
+    private static final int PICK_IMAGE = 41;
+    private static final int PICK_EXPORT = 42;
+    private static final int PICK_PDF = 43;
+    private static final int RECORD_AUDIO = 44;
+
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Library library;
+    private Media media;
+    private Notebook current;
+    private Board board;
+    private int currentPage;
+    private boolean libraryMode = true;
+    private boolean searchFavoriteOnly;
+    private boolean searchTrash;
+    private String search = "";
+    private LinearLayout root;
+    private LinearLayout body;
+    private LinearLayout toolRow;
+    private TextView title;
+    private TextView status;
+    private int ink = 0xff202630;
+    private float stroke = 4;
+    private String selectedTool = "fountain";
+    private String shape = "rect";
+    private boolean penOnly;
+
+    @Override
+    public void onCreate(Bundle state) {
+        super.onCreate(state);
+        Window window = getWindow();
+        window.setStatusBarColor(0xfff7f9fa);
+        window.setNavigationBarColor(0xfff7f9fa);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) controller.setSystemBarsAppearance(
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        }
+        library = new Library(this);
+        media = new Media(getContentResolver(), library);
+        try {
+            library.load();
+        } catch (Exception error) {
+            Toast.makeText(this, "笔记库损坏，已启动空白库", Toast.LENGTH_LONG).show();
+        }
+        if (library.notes.isEmpty()) seed();
+        showLibrary();
+    }
+
+    private void seed() {
+        Notebook note = new Notebook("我的第一本笔记");
+        note.pages.add(new Notebook.Page());
+        library.notes.add(note);
+        save();
+    }
+
+    @Override
+    protected void onDestroy() {
+        save();
+        io.shutdown();
+        super.onDestroy();
+    }
+
+    private void save() {
+        try {
+            library.save(library.snapshot());
+        } catch (Exception error) {
+            Toast.makeText(this, "保存失败", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void saveAsync() {
+        byte[] data;
+        try {
+            data = library.snapshot();
+        } catch (Exception error) {
+            Toast.makeText(this, "保存失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        io.execute(() -> {
+            try {
+                library.save(data);
+            } catch (IOException error) {
+                main.post(() -> Toast.makeText(this, "保存失败", Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private void base(boolean editor) {
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xfff7f9fa);
+        setContentView(root);
+        root.addView(topBar(editor), new LinearLayout.LayoutParams(-1, dp(58)));
+        body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private View topBar(boolean editor) {
+        LinearLayout bar = row();
+        bar.setPadding(dp(10), dp(5), dp(10), dp(5));
+        if (editor) {
+            addText(bar, "‹", 30, v -> showLibrary(), 48);
+            title = addText(bar, current.title, 19, v -> renameNote(), 0);
+            title.setTextColor(0xff182029);
+            title.setTypeface(null, 1);
+            addText(bar, "⋯", 27, this::editorMenu, 48);
+        } else {
+            addText(bar, "GalaxyNote", 20, null, 0).setTypeface(null, 1);
+            addText(bar, "⌕", 27, v -> searchDialog(), 48);
+            addText(bar, "＋", 27, v -> createNote(), 48);
+            addText(bar, "⋯", 27, this::libraryMenu, 48);
+        }
+        return bar;
+    }
+
+    private void showLibrary() {
+        libraryMode = true;
+        base(false);
+        LinearLayout tabs = row();
+        tabs.setPadding(dp(10), 0, dp(10), 0);
+        addTab(tabs, "全部", !searchFavoriteOnly && !searchTrash, () -> {
+            searchFavoriteOnly = false; searchTrash = false; renderLibrary();
+        });
+        addTab(tabs, "收藏", searchFavoriteOnly, () -> {
+            searchFavoriteOnly = true; searchTrash = false; renderLibrary();
+        });
+        addTab(tabs, "回收站", searchTrash, () -> {
+            searchTrash = true; searchFavoriteOnly = false; renderLibrary();
+        });
+        body.addView(tabs, new LinearLayout.LayoutParams(-1, dp(44)));
+        renderLibrary();
+    }
+
+    private void renderLibrary() {
+        if (body.getChildCount() > 1) body.removeViews(1, body.getChildCount() - 1);
+        LinearLayout list = column();
+        list.setPadding(dp(12), dp(8), dp(12), dp(20));
+        for (Notebook note : filteredNotes()) list.addView(noteCard(note));
+        if (list.getChildCount() == 0) {
+            TextView empty = addText(list, searchTrash ? "回收站是空的" : "没有匹配的笔记", 16, null, -1);
+            empty.setPadding(dp(20), dp(40), dp(20), dp(20));
+        }
+        ScrollViewCompat scroll = new ScrollViewCompat(this);
+        scroll.addView(list);
+        body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private ArrayList<Notebook> filteredNotes() {
+        ArrayList<Notebook> result = new ArrayList<>();
+        for (Notebook note : library.notes) {
+            if (note.trashed != searchTrash) continue;
+            if (!searchFavoriteOnly && searchTrash && note.trashed) {
+                // Trash shows every deleted note.
+            } else if (searchFavoriteOnly && !note.favorite) continue;
+            if (!search.isEmpty() && !note.title.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT))) continue;
+            result.add(note);
+        }
+        result.sort(Comparator.comparingLong((Notebook n) -> n.modified).reversed());
+        return result;
+    }
+
+    private View noteCard(Notebook note) {
+        LinearLayout card = row();
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(12), dp(12), dp(8), dp(12));
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(0xffffffff);
+        background.setCornerRadius(dp(14));
+        card.setBackground(background);
+        card.setOnClickListener(v -> openNote(note));
+        TextView cover = addText(card, "✦", 28, null, 64);
+        cover.setGravity(Gravity.CENTER);
+        cover.setTextColor(note.cover);
+        LinearLayout info = column();
+        TextView name = addText(info, note.title, 17, null, 0);
+        name.setTypeface(null, 1);
+        addText(info, note.pages.size() + " 页 · " + ago(note.modified), 13, null, 0).setTextColor(0xff68747e);
+        if (!note.tags.isEmpty()) addText(info, "#" + note.tags, 12, null, 0).setTextColor(0xff218ac0);
+        card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView star = addText(card, note.favorite ? "★" : "☆", 25, v -> {
+            note.favorite = !note.favorite;
+            note.modified = System.currentTimeMillis();
+            saveAsync(); renderLibrary();
+        }, 44);
+        star.setGravity(Gravity.CENTER);
+        star.setTextColor(note.favorite ? 0xffe0a32f : 0xff9ba7ae);
+        TextView more = addText(card, "⋯", 24, v -> noteMenu(note, v), 44);
+        more.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(0, 0, 0, dp(10));
+        card.setLayoutParams(params);
+        return card;
+    }
+
+    private void openNote(Notebook note) {
+        current = note;
+        current.trashed = false;
+        currentPage = Math.max(0, Math.min(current.openedPage, current.pages.size() - 1));
+        libraryMode = false;
+        showEditor();
+    }
+
+    private void showEditor() {
+        base(true);
+        root.addView(editorTools(), 1, new LinearLayout.LayoutParams(-1, dp(54)));
+        board = new Board(this, this, (asset, page) -> {
+            try { return media.bitmap(asset, page); } catch (IOException error) { return null; }
+        });
+        loadPage();
+        body.addView(board, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(pageStrip(), new LinearLayout.LayoutParams(-1, dp(58)));
+        root.addView(editorFooter(), new LinearLayout.LayoutParams(-1, dp(48)));
+    }
+
+    private View editorTools() {
+        toolRow = row();
+        toolRow.setPadding(dp(6), dp(4), dp(6), dp(4));
+        toolRow.setBackgroundColor(0xffffffff);
+        toolRow.setGravity(Gravity.CENTER_VERTICAL);
+        String[] tools = {"fountain", "pen", "marker", "pencil", "brush", "erase", "partial", "select", "shape", "text", "image", "tape", "read", "hand"};
+        for (String tool : tools) {
+            String label = switch (tool) {
+                case "fountain" -> "钢笔";
+                case "pen" -> "圆珠";
+                case "marker" -> "荧光";
+                case "pencil" -> "铅笔";
+                case "brush" -> "毛笔";
+                case "erase" -> "橡皮";
+                case "partial" -> "局部";
+                case "select" -> "套索";
+                case "shape" -> "图形";
+                case "text" -> "文字";
+                case "image" -> "图片";
+                case "tape" -> "胶带";
+                case "read" -> "阅读";
+                default -> "平移";
+            };
+            addTool(toolRow, label, tool);
+        }
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(toolRow);
+        return scroll;
+    }
+
+    private void addTool(LinearLayout row, String label, String tool) {
+        TextView button = addText(row, label, 13, v -> {
+            selectedTool = tool;
+            if (tool.equals("text")) {
+                promptText();
+                return;
+            }
+            if (tool.equals("image")) {
+                pickImage();
+                return;
+            }
+            if (tool.equals("shape")) {
+                shapeMenu(v);
+                return;
+            }
+            board.setTool(tool);
+            board.ink = ink;
+            board.width = stroke;
+            board.shape = shape;
+            status.setText(label);
+            refreshTools();
+        }, 68);
+        button.setTag(tool);
+        button.setGravity(Gravity.CENTER);
+        button.setTextColor(tool.equals(selectedTool) ? 0xff0b7cad : 0xff3d4b55);
+        button.setBackgroundColor(tool.equals(selectedTool) ? 0xffd9f0f8 : Color.TRANSPARENT);
+    }
+
+    private void refreshTools() {
+        if (toolRow == null) return;
+        for (int i = 0; i < toolRow.getChildCount(); i++) {
+            View child = toolRow.getChildAt(i);
+            child.setBackgroundColor(child.getTag() != null && child.getTag().equals(selectedTool)
+                    ? 0xffd9f0f8 : Color.TRANSPARENT);
+        }
+    }
+
+    private View pageStrip() {
+        LinearLayout strip = row();
+        strip.setPadding(dp(8), dp(4), dp(8), dp(4));
+        strip.setBackgroundColor(0xfff0f3f5);
+        Button add = button("＋", v -> addPage(), 46);
+        strip.addView(add);
+        for (int i = 0; i < current.pages.size(); i++) {
+            int page = i;
+            Button thumbnail = button(String.valueOf(i + 1), v -> {
+                currentPage = page;
+                loadPage();
+            }, 46);
+            thumbnail.setTextColor(i == currentPage ? 0xff0b7cad : 0xff45515a);
+            strip.addView(thumbnail);
+        }
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(strip);
+        return scroll;
+    }
+
+    private View editorFooter() {
+        LinearLayout footer = row();
+        footer.setPadding(dp(8), dp(2), dp(8), dp(2));
+        Button undo = button("↶", v -> { board.undo(); saveAsync(); }, 44);
+        undo.setEnabled(board != null && board.canUndo());
+        footer.addView(undo);
+        Button redo = button("↷", v -> { board.redo(); saveAsync(); }, 44);
+        redo.setEnabled(board != null && board.canRedo());
+        footer.addView(redo);
+        status = addText(footer, "钢笔", 13, v -> inkMenu(), 0);
+        status.setGravity(Gravity.CENTER_VERTICAL);
+        footer.addView(status, new LinearLayout.LayoutParams(0, -1, 1));
+        Button more = button("工具", v -> editorMenu(v), 58);
+        footer.addView(more);
+        return footer;
+    }
+
+    private void loadPage() {
+        current.openedPage = currentPage;
+        board.setPage(current.pages.get(currentPage));
+        board.ink = ink;
+        board.width = stroke;
+        board.shape = shape;
+        board.penOnly = penOnly;
+        title.setText(current.title);
+        current.modified = System.currentTimeMillis();
+        saveAsync();
+    }
+
+    private Button button(String label, View.OnClickListener action, int width) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(14);
+        button.setAllCaps(false);
+        button.setOnClickListener(action);
+        button.setMinWidth(0);
+        button.setMinHeight(0);
+        button.setPadding(dp(6), 0, dp(6), 0);
+        if (width > 0) button.setLayoutParams(new LinearLayout.LayoutParams(dp(width), -1));
+        return button;
+    }
+
+    private TextView addText(LinearLayout parent, String text, float size, View.OnClickListener listener, int width) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(size);
+        view.setTextColor(0xff25313a);
+        view.setGravity(Gravity.CENTER_VERTICAL);
+        view.setPadding(dp(8), 0, dp(8), 0);
+        if (listener != null) view.setOnClickListener(listener);
+        if (width > 0) parent.addView(view, new LinearLayout.LayoutParams(dp(width), -1));
+        else parent.addView(view, new LinearLayout.LayoutParams(0, -1, 1));
+        return view;
+    }
+
+    private LinearLayout row() {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.HORIZONTAL);
+        return view;
+    }
+
+    private LinearLayout column() {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        return view;
+    }
+
+    private void addTab(LinearLayout tabs, String label, boolean active, Runnable action) {
+        TextView tab = addText(tabs, label, 14, v -> action.run(), 0);
+        tab.setGravity(Gravity.CENTER);
+        tab.setTextColor(active ? 0xff0c7eaf : 0xff56636b);
+        if (active) tab.setTypeface(null, 1);
+    }
+
+    private void noteMenu(Notebook note, View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(note.favorite ? "取消收藏" : "收藏").setOnMenuItemClickListener(item -> {
+            note.favorite = !note.favorite; saveAsync(); renderLibrary(); return true;
+        });
+        menu.getMenu().add(note.trashed ? "恢复笔记" : "移到回收站").setOnMenuItemClickListener(item -> {
+            note.trashed = !note.trashed; note.modified = System.currentTimeMillis(); saveAsync(); renderLibrary(); return true;
+        });
+        menu.getMenu().add("重命名").setOnMenuItemClickListener(item -> { current = note; renameNote(); return true; });
+        menu.getMenu().add("标签和文件夹").setOnMenuItemClickListener(item -> { metadataDialog(note); return true; });
+        menu.show();
+    }
+
+    private void libraryMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("从 PDF / 图片 / GalaxyNote 导入").setOnMenuItemClickListener(item -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "image/*", "application/zip", "application/octet-stream"});
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(intent, PICK_IMPORT);
+            return true;
+        });
+        menu.getMenu().add("新建文件夹").setOnMenuItemClickListener(item -> {
+            folderDialog();
+            return true;
+        });
+        menu.getMenu().add("设置").setOnMenuItemClickListener(item -> {
+            settingsDialog();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void editorMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("导出当前页 PNG").setOnMenuItemClickListener(item -> {
+            export("png", false, currentPage);
+            return true;
+        });
+        menu.getMenu().add("导出整个笔记 PDF").setOnMenuItemClickListener(item -> {
+            export("pdf", false, currentPage);
+            return true;
+        });
+        menu.getMenu().add("导出 GalaxyNote 文件").setOnMenuItemClickListener(item -> {
+            export("archive", true, currentPage);
+            return true;
+        });
+        menu.getMenu().add("新页面").setOnMenuItemClickListener(item -> { addPage(); return true; });
+        menu.getMenu().add("页面和纸张").setOnMenuItemClickListener(item -> {
+            pageSettings();
+            return true;
+        });
+        menu.getMenu().add("图层").setOnMenuItemClickListener(item -> {
+            layersDialog();
+            return true;
+        });
+        menu.getMenu().add("录音").setOnMenuItemClickListener(item -> {
+            startRecording();
+            return true;
+        });
+        menu.getMenu().add("关于").setOnMenuItemClickListener(item -> {
+            aboutDialog();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void export(String format, boolean tape, int page) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(format.equals("pdf") ? "application/pdf" : format.equals("archive") ? "application/zip" : "image/png");
+        intent.putExtra(Intent.EXTRA_TITLE, current.title + (format.equals("pdf") ? ".pdf" : format.equals("archive") ? ".galaxynote" : ".png"));
+        startActivityForResult(intent, PICK_EXPORT);
+        exportFormat = format;
+        exportTape = tape;
+        exportPage = page;
+    }
+
+    private String exportFormat;
+    private boolean exportTape;
+    private int exportPage;
+
+    private void startRecording() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, RECORD_AUDIO);
+            return;
+        }
+        Toast.makeText(this, "录音入口已准备，完整的录音导出将在下一版本接入", Toast.LENGTH_LONG).show();
+    }
+
+    private void promptText() {
+        EditText input = new EditText(this);
+        input.setHint("输入文字");
+        new AlertDialog.Builder(this).setTitle("插入文字").setView(input)
+                .setNegativeButton("取消", null).setPositiveButton("插入", (d, w) -> {
+                    board.insert("text", input.getText().toString(), ink, Math.max(14, stroke * 5), 1);
+                    saveAsync();
+                }).show();
+    }
+
+    private void pickImage() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(intent, PICK_IMAGE);
+    }
+
+    private void renameNote() {
+        EditText input = new EditText(this);
+        input.setText(current.title);
+        new AlertDialog.Builder(this).setTitle("重命名笔记").setView(input)
+                .setNegativeButton("取消", null).setPositiveButton("保存", (d, w) -> {
+                    String text = input.getText().toString().trim();
+                    if (!text.isEmpty()) { current.title = text; title.setText(text); saveAsync(); }
+                }).show();
+    }
+
+    private void createNote() {
+        EditText input = new EditText(this);
+        input.setHint("笔记名称");
+        new AlertDialog.Builder(this).setTitle("新建笔记").setView(input)
+                .setNegativeButton("取消", null).setPositiveButton("创建", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    Notebook note = new Notebook(name.isEmpty() ? "未命名笔记" : name);
+                    note.cover = Notebook.COVERS[library.notes.size() % Notebook.COVERS.length];
+                    note.pages.add(new Notebook.Page());
+                    library.notes.add(note);
+                    saveAsync();
+                    openNote(note);
+                }).show();
+    }
+
+    private void addPage() {
+        if (current == null) return;
+        Notebook.Page page = new Notebook.Page();
+        page.paper = current.pages.get(currentPage).paper;
+        page.color = current.pages.get(currentPage).color;
+        current.pages.add(page);
+        currentPage = current.pages.size() - 1;
+        saveAsync();
+        showEditor();
+    }
+
+    private void searchDialog() {
+        EditText input = new EditText(this);
+        input.setText(search);
+        input.setHint("搜索笔记名称");
+        new AlertDialog.Builder(this).setTitle("搜索").setView(input)
+                .setNegativeButton("取消", null).setPositiveButton("搜索", (d, w) -> {
+                    search = input.getText().toString().trim(); renderLibrary();
+                }).show();
+    }
+
+    private void metadataDialog(Notebook note) {
+        LinearLayout form = column();
+        EditText folder = new EditText(this);
+        folder.setHint("文件夹");
+        folder.setText(note.folder);
+        form.addView(folder);
+        EditText tags = new EditText(this);
+        tags.setHint("标签，用逗号分隔");
+        tags.setText(note.tags);
+        form.addView(tags);
+        new AlertDialog.Builder(this).setTitle("标签和文件夹").setView(form)
+                .setNegativeButton("取消", null).setPositiveButton("保存", (d, w) -> {
+                    note.folder = folder.getText().toString().trim();
+                    note.tags = tags.getText().toString().trim();
+                    saveAsync(); if (libraryMode) renderLibrary();
+                }).show();
+    }
+
+    private void folderDialog() {
+        EditText input = new EditText(this);
+        input.setHint("文件夹名称");
+        new AlertDialog.Builder(this).setTitle("新建文件夹").setView(input)
+                .setNegativeButton("取消", null).setPositiveButton("保存", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (!name.isEmpty() && !library.folders.contains(name)) { library.folders.add(name); saveAsync(); }
+                }).show();
+    }
+
+    private void settingsDialog() {
+        LinearLayout form = column();
+        CheckBox only = new CheckBox(this);
+        only.setText("只允许手写笔在页面上绘制");
+        only.setChecked(penOnly);
+        form.addView(only);
+        new AlertDialog.Builder(this).setTitle("设置").setView(form)
+                .setNegativeButton("取消", null).setPositiveButton("保存", (d, w) -> {
+                    penOnly = only.isChecked(); if (board != null) board.penOnly = penOnly;
+                }).show();
+    }
+
+    private void inkMenu() {
+        LinearLayout form = column();
+        SeekBar size = new SeekBar(this);
+        size.setMax(120);
+        size.setProgress(Math.round(stroke * 8));
+        form.addView(size);
+        String[] colors = {"黑色", "蓝色", "红色", "绿色", "紫色"};
+        Spinner color = new Spinner(this);
+        color.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, colors));
+        form.addView(color);
+        new AlertDialog.Builder(this).setTitle("笔刷设置").setView(form)
+                .setNegativeButton("取消", null).setPositiveButton("应用", (d, w) -> {
+                    stroke = Math.max(.5f, size.getProgress() / 8f);
+                    int[] values = {0xff202630, 0xff187ca6, 0xffd64545, 0xff2e8b57, 0xff7655a5};
+                    ink = values[Math.max(0, Math.min(values.length - 1, color.getSelectedItemPosition()))];
+                    if (board != null) { board.width = stroke; board.ink = ink; }
+                }).show();
+    }
+
+    private void shapeMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        String[][] options = {{"矩形", "rect"}, {"圆形", "oval"}, {"直线", "line"}, {"箭头", "arrow"}, {"三角形", "triangle"}, {"表格", "table"}};
+        for (String[] option : options) menu.getMenu().add(option[0]).setOnMenuItemClickListener(item -> {
+            shape = option[1]; selectedTool = "shape"; board.setTool("shape"); board.shape = shape; return true;
+        });
+        menu.show();
+    }
+
+    private void pageSettings() {
+        Notebook.Page page = current.pages.get(currentPage);
+        Spinner paper = new Spinner(this);
+        paper.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"空白", "点阵", "横线", "方格", "康奈尔", "五线谱", "等距", "日计划"}));
+        paper.setSelection(Math.max(0, List.of(Drawing.PAPERS).indexOf(page.paper)));
+        new AlertDialog.Builder(this).setTitle("页面纸张").setView(paper)
+                .setNegativeButton("取消", null).setPositiveButton("应用", (d, w) -> {
+                    page.paper = Drawing.PAPERS[paper.getSelectedItemPosition()]; board.setPage(page); saveAsync();
+                }).show();
+    }
+
+    private void layersDialog() {
+        LinearLayout list = column();
+        for (Notebook.Layer layer : current.pages.get(currentPage).layers) {
+            CheckBox row = new CheckBox(this);
+            row.setText(layer.name + (layer.locked ? " · 已锁定" : ""));
+            row.setChecked(layer.visible);
+            row.setOnCheckedChangeListener((button, checked) -> { layer.visible = checked; board.invalidate(); });
+            list.addView(row);
+        }
+        new AlertDialog.Builder(this).setTitle("图层").setView(list)
+                .setNegativeButton("关闭", null).setPositiveButton("新增图层", (d, w) -> {
+                    current.pages.get(currentPage).layers.add(new Notebook.Layer(String.valueOf(current.pages.get(currentPage).layers.size() + 1)));
+                    board.setPage(current.pages.get(currentPage)); saveAsync();
+                }).show();
+    }
+
+    private void aboutDialog() {
+        new AlertDialog.Builder(this).setTitle("GalaxyNote")
+                .setMessage("开源平板白板与手写笔记\n版本 0.1.0\n\n数据保存在本机应用空间。通过 GalaxyNote 文件可迁移笔记。")
+                .setPositiveButton("好", null).show();
+    }
+
+    private String ago(long time) {
+        long minutes = Math.max(0, (System.currentTimeMillis() - time) / 60000);
+        return minutes < 1 ? "刚刚" : minutes < 60 ? minutes + " 分钟前" : minutes < 1440 ? minutes / 60 + " 小时前" : minutes / 1440 + " 天前";
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static final class ScrollViewCompat extends android.widget.ScrollView {
+        ScrollViewCompat(Activity context) { super(context); }
+    }
+
+    @Override
+    public void changed() {
+        current.modified = System.currentTimeMillis();
+        saveAsync();
+        if (status != null) status.setText(selectedTool.equals("erase") ? "橡皮" : "已保存");
+    }
+
+    @Override
+    public void selectionChanged() {
+        if (status != null && board != null && board.hasSelection()) status.setText("已选择");
+    }
+
+    @Override
+    public void openLink(String target) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(target))); }
+        catch (ActivityNotFoundException error) { Toast.makeText(this, "没有可打开此链接的应用", Toast.LENGTH_SHORT).show(); }
+    }
+
+    @Override
+    public void layerUnavailable() {
+        Toast.makeText(this, "当前图层不可编辑", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (!libraryMode) showLibrary(); else super.onBackPressed();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (request == PICK_IMPORT) {
+            io.execute(() -> {
+                try {
+                    Notebook note = media.importDocument(uri);
+                    main.post(() -> { library.notes.add(note); saveAsync(); openNote(note); });
+                } catch (Exception error) { main.post(() -> Toast.makeText(this, "导入失败：" + error.getMessage(), Toast.LENGTH_LONG).show()); }
+            });
+        } else if (request == PICK_IMAGE) {
+            io.execute(() -> {
+                try {
+                    String asset = media.copy(uri, "image");
+                    main.post(() -> {
+                        board.insert("image", asset, 0xffffffff, 1, 1);
+                        Notebook.Mark last = current.pages.get(currentPage).layers.get(0).marks.get(
+                                current.pages.get(currentPage).layers.get(0).marks.size() - 1);
+                        last.points.clear();
+                        float ratio = 1;
+                        try {
+                            Bitmap image = media.bitmap(asset, -1);
+                            ratio = image.getWidth() / (float) image.getHeight();
+                        } catch (IOException ignored) {}
+                        float size = Math.min(current.pages.get(currentPage).width * .66f, 460);
+                        float x = (current.pages.get(currentPage).width - size) * .5f;
+                        float y = (current.pages.get(currentPage).height - size / ratio) * .5f;
+                        last.points.add(new Notebook.Sample(x, y, 1));
+                        last.points.add(new Notebook.Sample(x + size, y + size / ratio, 1));
+                        saveAsync(); board.invalidate();
+                    });
+                } catch (IOException error) { main.post(() -> Toast.makeText(this, "图片导入失败", Toast.LENGTH_LONG).show()); }
+            });
+        } else if (request == PICK_EXPORT) {
+            io.execute(() -> {
+                try {
+                    media.export(uri, current, exportPage, exportFormat, exportTape);
+                    main.post(() -> Toast.makeText(this, "导出完成", Toast.LENGTH_SHORT).show());
+                } catch (Exception error) { main.post(() -> Toast.makeText(this, "导出失败：" + error.getMessage(), Toast.LENGTH_LONG).show()); }
+            });
+        }
+    }
+}

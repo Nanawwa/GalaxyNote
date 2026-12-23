@@ -56,7 +56,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-final class MainActivity extends Activity implements Board.Events {
+public final class MainActivity extends Activity implements Board.Events {
     private static final int PICK_IMPORT = 40;
     private static final int PICK_IMAGE = 41;
     private static final int PICK_EXPORT = 42;

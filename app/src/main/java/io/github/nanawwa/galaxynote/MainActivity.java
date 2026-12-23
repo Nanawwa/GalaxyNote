@@ -413,8 +413,10 @@ final class MainActivity extends Activity implements Board.Events {
         Button redo = button("↷", v -> { board.redo(); saveAsync(); }, 44);
         redo.setEnabled(board != null && board.canRedo());
         footer.addView(redo);
-        status = addText(footer, "钢笔", 13,
-                v -> board != null && board.hasSelection() ? selectionMenu(v) : inkMenu(), 0);
+        status = addText(footer, "钢笔", 13, v -> {
+            if (board != null && board.hasSelection()) selectionMenu(v);
+            else inkMenu();
+        }, 0);
         status.setGravity(Gravity.CENTER_VERTICAL);
         footer.addView(status, new LinearLayout.LayoutParams(0, -1, 1));
         Button more = button("工具", v -> editorMenu(v), 58);

@@ -39,6 +39,7 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.Space;
 import android.widget.PopupMenu;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -58,6 +59,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity implements Board.Events {
+    private static final int BG = 0xff171717;
+    private static final int PANEL = 0xff242424;
+    private static final int PANEL_RAISED = 0xff2d2d2d;
+    private static final int PAPER_AREA = 0xff202020;
+    private static final int TEXT = 0xfff1f1f1;
+    private static final int MUTED = 0xff999999;
+    private static final int ACCENT = 0xff6373ff;
+    private static final int ACCENT_DIM = 0xff30335d;
     private static final int PICK_IMPORT = 40;
     private static final int PICK_IMAGE = 41;
     private static final int PICK_EXPORT = 42;
@@ -178,7 +187,7 @@ public final class MainActivity extends Activity implements Board.Events {
     private void base(boolean editor) {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xfff7f9fa);
+        root.setBackgroundColor(BG);
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((view, windowInsets) -> {
                 Insets insets = windowInsets.getInsets(
@@ -197,20 +206,35 @@ public final class MainActivity extends Activity implements Board.Events {
 
     private View topBar(boolean editor) {
         LinearLayout bar = row();
-        bar.setPadding(dp(10), dp(5), dp(10), dp(5));
+        bar.setPadding(dp(8), dp(4), dp(8), dp(4));
+        bar.setBackgroundColor(PANEL);
         if (editor) {
-            addText(bar, "‹", 30, v -> showLibrary(), 48);
-            addText(bar, "▤", 21, v -> pageSidebar(), 48);
-            title = addText(bar, current.title, 19, v -> renameNote(), 0);
-            title.setTextColor(0xff182029);
+            addToolbarIcon(bar, "‹", "返回笔记库", v -> showLibrary());
+            addToolbarIcon(bar, "☁", "同步和备份", v -> Toast.makeText(this, "云同步将在本机版中使用导出文件完成", Toast.LENGTH_SHORT).show());
+            addToolbarIcon(bar, "▣", "拍照插入", v -> pickImage());
+            addToolbarIcon(bar, "⌗", "页面目录", v -> pageSidebar());
+            addToolbarIcon(bar, "●", "录音", v -> startRecording());
+            title = addText(bar, current.title, 17, v -> renameNote(), 0);
+            title.setTextColor(TEXT);
             title.setTypeface(null, Typeface.BOLD);
-            addText(bar, "⋯", 27, this::editorMenu, 48);
+            title.setGravity(Gravity.CENTER_VERTICAL);
+            addToolbarIcon(bar, "✎", "书写模式", v -> { selectedTool = "fountain"; board.setTool("fountain"); refreshTools(); });
+            addToolbarIcon(bar, "▱", "阅读模式", v -> { selectedTool = "read"; board.setTool("read"); refreshTools(); });
+            addToolbarIcon(bar, "A", "文字工具", v -> promptText());
+            addToolbarIcon(bar, "▱", "图层", v -> layersDialog());
+            addToolbarIcon(bar, "＋", "添加页面", v -> addPage());
+            addToolbarIcon(bar, "▤", "页面缩略图", v -> pageSidebar());
+            addToolbarIcon(bar, "☷", "工具设置", v -> editorMenu(v));
+            addToolbarIcon(bar, "⋯", "更多", this::editorMenu);
         } else {
-            addText(bar, "☰", 22, v -> librarySidebar(), 48);
-            addText(bar, "GalaxyNote", 20, null, 0).setTypeface(null, Typeface.BOLD);
-            addText(bar, "⌕", 27, v -> searchDialog(), 48);
-            addText(bar, "＋", 27, v -> createNote(), 48);
-            addText(bar, "⋯", 27, this::libraryMenu, 48);
+            addToolbarIcon(bar, "☰", "打开笔记库导航", v -> librarySidebar());
+            TextView brand = addText(bar, "GalaxyNote", 20, null, 0);
+            brand.setTextColor(TEXT);
+            brand.setTypeface(null, Typeface.BOLD);
+            addToolbarIcon(bar, "⌕", "搜索笔记", v -> searchDialog());
+            addToolbarIcon(bar, "＋", "新建笔记", v -> createNote());
+            addToolbarIcon(bar, "⇩", "导入文件", v -> libraryMenu(v));
+            addToolbarIcon(bar, "⋯", "更多", this::libraryMenu);
         }
         return bar;
     }
@@ -220,7 +244,8 @@ public final class MainActivity extends Activity implements Board.Events {
         base(false);
         LinearLayout tabs = row();
         tabs.setPadding(dp(10), 0, dp(10), 0);
-        addTab(tabs, "全部", !searchFavoriteOnly && !searchTrash, () -> {
+        tabs.setBackgroundColor(PANEL);
+        addTab(tabs, "全部笔记", !searchFavoriteOnly && !searchTrash, () -> {
             searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; showLibrary();
         });
         addTab(tabs, "收藏", searchFavoriteOnly, () -> {
@@ -235,16 +260,76 @@ public final class MainActivity extends Activity implements Board.Events {
 
     private void renderLibrary() {
         if (body.getChildCount() > 1) body.removeViews(1, body.getChildCount() - 1);
-        LinearLayout list = column();
-        list.setPadding(dp(12), dp(8), dp(12), dp(20));
-        for (Notebook note : filteredNotes()) list.addView(noteCard(note));
-        if (list.getChildCount() == 0) {
-            TextView empty = addText(list, searchTrash ? "回收站是空的" : "没有匹配的笔记", 16, null, -1);
-            empty.setPadding(dp(20), dp(40), dp(20), dp(20));
+        LinearLayout workspace = row();
+        workspace.setBackgroundColor(BG);
+        workspace.addView(libraryNavigation(), new LinearLayout.LayoutParams(dp(188), -1));
+
+        LinearLayout content = column();
+        content.setPadding(dp(14), dp(12), dp(14), dp(18));
+        TextView heading = addText(content, searchTrash ? "回收站" : searchFavoriteOnly ? "收藏" : "全部笔记", 24, null, -1);
+        heading.setTextColor(TEXT);
+        heading.setTypeface(null, Typeface.BOLD);
+
+        android.widget.GridLayout grid = new android.widget.GridLayout(this);
+        grid.setColumnCount(4);
+        grid.setUseDefaultMargins(false);
+        for (Notebook note : filteredNotes()) grid.addView(noteCard(note));
+        if (grid.getChildCount() == 0) {
+            TextView empty = addText(content, searchTrash ? "回收站是空的" : "没有匹配的笔记", 16, null, -1);
+            empty.setTextColor(MUTED);
+            empty.setPadding(dp(20), dp(50), dp(20), dp(20));
         }
         ScrollViewCompat scroll = new ScrollViewCompat(this);
-        scroll.addView(list);
-        body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        scroll.setFillViewport(true);
+        scroll.addView(grid);
+        content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        workspace.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
+        body.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private View libraryNavigation() {
+        LinearLayout nav = column();
+        nav.setPadding(dp(12), dp(16), dp(12), dp(16));
+        nav.setBackgroundColor(PANEL);
+        TextView searchButton = addNavItem(nav, "⌕  搜索", false, this::searchDialog);
+        searchButton.setTextSize(17);
+        addNavItem(nav, "▤  全部笔记", !searchFavoriteOnly && !searchTrash && selectedFolder.isEmpty(), v -> {
+            searchFavoriteOnly = false; searchTrash = false; selectedFolder = ""; showLibrary();
+        });
+        addNavItem(nav, "★  收藏", searchFavoriteOnly, v -> {
+            searchFavoriteOnly = true; searchTrash = false; selectedFolder = ""; showLibrary();
+        });
+        addNavItem(nav, "⌁  未分类", false, v -> {
+            searchFavoriteOnly = false; searchTrash = false; selectedFolder = "__uncategorized__"; renderLibrary();
+        });
+        addNavItem(nav, "▱  回收站", searchTrash, v -> {
+            searchFavoriteOnly = false; searchTrash = true; selectedFolder = ""; showLibrary();
+        });
+        addNavItem(nav, "＋  文件夹", false, v -> folderDialog());
+        for (String folder : library.folders) {
+            addNavItem(nav, "   " + folder, folder.equals(selectedFolder), v -> {
+                searchFavoriteOnly = false; searchTrash = false; selectedFolder = folder; renderLibrary();
+            });
+        }
+        addNavItem(nav, "#  标签", false, v -> {
+            Notebook target = current;
+            if (target == null && !library.notes.isEmpty()) target = library.notes.get(0);
+            if (target == null) Toast.makeText(this, "请先创建笔记", Toast.LENGTH_SHORT).show();
+            else metadataDialog(target);
+        });
+        Space spacer = new Space(this);
+        nav.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));
+        addNavItem(nav, "⚙  设置", false, v -> settingsDialog());
+        return nav;
+    }
+
+    private TextView addNavItem(LinearLayout parent, String label, boolean active, View.OnClickListener action) {
+        TextView item = addText(parent, label, 15, action, -1);
+        item.setTextColor(active ? TEXT : 0xffd0d0d0);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(14), 0, dp(8), 0);
+        if (active) item.setBackgroundColor(ACCENT_DIM);
+        return item;
     }
 
     private ArrayList<Notebook> filteredNotes() {
@@ -254,7 +339,9 @@ public final class MainActivity extends Activity implements Board.Events {
             if (!searchFavoriteOnly && searchTrash && note.trashed) {
                 // Trash shows every deleted note.
             } else if (searchFavoriteOnly && !note.favorite) continue;
-            if (!selectedFolder.isEmpty() && !selectedFolder.equals(note.folder)) continue;
+            if ("__uncategorized__".equals(selectedFolder) && !note.folder.isEmpty()) continue;
+            if (!selectedFolder.isEmpty() && !"__uncategorized__".equals(selectedFolder)
+                    && !selectedFolder.equals(note.folder)) continue;
             if (!search.isEmpty() && !note.title.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT))) continue;
             result.add(note);
         }
@@ -263,37 +350,41 @@ public final class MainActivity extends Activity implements Board.Events {
     }
 
     private View noteCard(Notebook note) {
-        LinearLayout card = row();
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(12), dp(12), dp(8), dp(12));
+        LinearLayout card = column();
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(8), dp(8), dp(8), dp(10));
         GradientDrawable background = new GradientDrawable();
-        background.setColor(0xffffffff);
-        background.setCornerRadius(dp(14));
+        background.setColor(PANEL);
+        background.setCornerRadius(dp(7));
         card.setBackground(background);
         card.setOnClickListener(v -> openNote(note));
-        TextView cover = addText(card, "✦", 28, null, 64);
-        cover.getLayoutParams().height = dp(48);
-        cover.setGravity(Gravity.CENTER);
-        cover.setTextColor(note.cover);
-        LinearLayout info = column();
-        TextView name = addText(info, note.title, 17, null, -1);
+        PageThumbnail preview = new PageThumbnail(note.pages.get(0), 0, false);
+        preview.setBackgroundColor(Color.WHITE);
+        card.addView(preview, new LinearLayout.LayoutParams(dp(136), dp(166)));
+        TextView name = addText(card, note.title, 14, null, -1);
+        name.setTextColor(TEXT);
         name.setTypeface(null, Typeface.BOLD);
-        addText(info, note.pages.size() + " 页 · " + ago(note.modified), 13, null, -1).setTextColor(0xff68747e);
-        if (!note.tags.isEmpty()) addText(info, "#" + note.tags, 12, null, -1).setTextColor(0xff218ac0);
-        card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView star = addText(card, note.favorite ? "★" : "☆", 25, v -> {
+        name.setMaxLines(2);
+        name.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView meta = addText(card, note.pages.size() + " 页 · " + ago(note.modified), 12, null, -1);
+        meta.setTextColor(MUTED);
+        meta.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout actions = row();
+        TextView star = addText(actions, note.favorite ? "★" : "☆", 19, v -> {
             note.favorite = !note.favorite;
             note.modified = System.currentTimeMillis();
             saveAsync(); renderLibrary();
-        }, 44);
-        star.getLayoutParams().height = dp(48);
+        }, 42);
         star.setGravity(Gravity.CENTER);
-        star.setTextColor(note.favorite ? 0xffe0a32f : 0xff9ba7ae);
-        TextView more = addText(card, "⋯", 24, v -> noteMenu(note, v), 44);
-        more.getLayoutParams().height = dp(48);
+        star.setTextColor(note.favorite ? 0xffffc857 : MUTED);
+        TextView more = addText(actions, "⋯", 21, v -> noteMenu(note, v), 42);
         more.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(0, 0, 0, dp(10));
+        actions.setGravity(Gravity.CENTER);
+        card.addView(actions, new LinearLayout.LayoutParams(-1, dp(30)));
+        android.widget.GridLayout.LayoutParams params = new android.widget.GridLayout.LayoutParams();
+        params.width = dp(154);
+        params.height = dp(240);
+        params.setMargins(dp(6), dp(6), dp(6), dp(10));
         card.setLayoutParams(params);
         return card;
     }
@@ -311,6 +402,8 @@ public final class MainActivity extends Activity implements Board.Events {
         board = new Board(this, this, (asset, page) -> {
             try { return media.bitmap(asset, page); } catch (IOException error) { return null; }
         });
+        board.setBackgroundColor(PAPER_AREA);
+        body.addView(editorTabs(), new LinearLayout.LayoutParams(-1, dp(38)));
         loadPage();
         body.addView(board, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(pageStrip(), new LinearLayout.LayoutParams(-1, dp(58)));
@@ -318,10 +411,26 @@ public final class MainActivity extends Activity implements Board.Events {
         root.addView(editorFooter(), new LinearLayout.LayoutParams(-1, dp(48)));
     }
 
+    private View editorTabs() {
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout tabs = row();
+        tabs.setBackgroundColor(0xff1d1d1d);
+        for (Notebook note : library.notes) {
+            if (note.trashed) continue;
+            TextView tab = addText(tabs, note.title, 13, v -> openNote(note), 128);
+            tab.setTextColor(note == current ? TEXT : MUTED);
+            tab.setGravity(Gravity.CENTER);
+            if (note == current) tab.setBackgroundColor(PANEL_RAISED);
+        }
+        scroll.addView(tabs);
+        return scroll;
+    }
+
     private View editorTools() {
         toolRow = row();
         toolRow.setPadding(dp(6), dp(4), dp(6), dp(4));
-        toolRow.setBackgroundColor(0xffffffff);
+        toolRow.setBackgroundColor(PANEL);
         toolRow.setGravity(Gravity.CENTER_VERTICAL);
         Button undo = button("↶", v -> {
             board.undo();
@@ -336,20 +445,20 @@ public final class MainActivity extends Activity implements Board.Events {
         String[] tools = {"fountain", "pen", "marker", "pencil", "brush", "erase", "partial", "select", "shape", "text", "image", "tape", "read", "hand"};
         for (String tool : tools) {
             String label = switch (tool) {
-                case "fountain" -> "钢笔";
-                case "pen" -> "圆珠";
-                case "marker" -> "荧光";
-                case "pencil" -> "铅笔";
-                case "brush" -> "毛笔";
-                case "erase" -> "橡皮";
-                case "partial" -> "局部";
-                case "select" -> "套索";
-                case "shape" -> "图形";
-                case "text" -> "文字";
-                case "image" -> "图片";
-                case "tape" -> "胶带";
-                case "read" -> "阅读";
-                default -> "平移";
+                case "fountain" -> "✒";
+                case "pen" -> "✍";
+                case "marker" -> "▰";
+                case "pencil" -> "✎";
+                case "brush" -> "♢";
+                case "erase" -> "▱";
+                case "partial" -> "◌";
+                case "select" -> "⌁";
+                case "shape" -> "◇";
+                case "text" -> "T";
+                case "image" -> "▧";
+                case "tape" -> "▤";
+                case "read" -> "▥";
+                default -> "✋";
             };
             addTool(toolRow, label, tool);
         }
@@ -382,13 +491,33 @@ public final class MainActivity extends Activity implements Board.Events {
             board.ink = ink;
             board.width = stroke;
             board.shape = shape;
-            status.setText(label);
+            status.setText(toolLabel(tool));
             refreshTools();
-        }, 68);
+        }, 54);
         button.setTag(tool);
         button.setGravity(Gravity.CENTER);
-        button.setTextColor(tool.equals(selectedTool) ? 0xff0b7cad : 0xff3d4b55);
-        button.setBackgroundColor(tool.equals(selectedTool) ? 0xffd9f0f8 : Color.TRANSPARENT);
+        button.setTextSize(22);
+        button.setTextColor(tool.equals(selectedTool) ? TEXT : 0xffc6c6c6);
+        button.setBackgroundColor(tool.equals(selectedTool) ? ACCENT_DIM : Color.TRANSPARENT);
+    }
+
+    private String toolLabel(String tool) {
+        return switch (tool) {
+            case "fountain" -> "钢笔";
+            case "pen" -> "圆珠笔";
+            case "marker" -> "荧光笔";
+            case "pencil" -> "铅笔";
+            case "brush" -> "毛笔";
+            case "erase" -> "橡皮擦";
+            case "partial" -> "局部擦除";
+            case "select" -> "套索";
+            case "shape" -> "图形";
+            case "text" -> "文字";
+            case "image" -> "图片";
+            case "tape" -> "胶带";
+            case "read" -> "阅读模式";
+            default -> "平移画布";
+        };
     }
 
     private void refreshTools() {
@@ -411,7 +540,7 @@ public final class MainActivity extends Activity implements Board.Events {
         if (pageStripScroll == null) return;
         pageStripRow = row();
         pageStripRow.setPadding(dp(8), dp(4), dp(8), dp(4));
-        pageStripRow.setBackgroundColor(0xfff0f3f5);
+        pageStripRow.setBackgroundColor(0xff1d1d1d);
         pageStripRow.addView(button("＋", v -> addPage(), 46));
         for (int i = 0; i < current.pages.size(); i++) {
             int page = i;
@@ -430,11 +559,13 @@ public final class MainActivity extends Activity implements Board.Events {
     private View editorFooter() {
         LinearLayout footer = row();
         footer.setPadding(dp(8), dp(2), dp(8), dp(2));
+        footer.setBackgroundColor(PANEL);
         status = addText(footer, "钢笔", 13, v -> {
             if (board != null && board.hasSelection()) selectionMenu(v);
             else inkMenu();
         }, 0);
         status.setGravity(Gravity.CENTER_VERTICAL);
+        status.setTextColor(MUTED);
         Button more = button("工具", v -> editorMenu(v), 58);
         footer.addView(more);
         return footer;
@@ -461,8 +592,19 @@ public final class MainActivity extends Activity implements Board.Events {
         button.setMinWidth(0);
         button.setMinHeight(0);
         button.setPadding(dp(6), 0, dp(6), 0);
+        button.setTextColor(TEXT);
+        button.setBackgroundColor(Color.TRANSPARENT);
         if (width > 0) button.setLayoutParams(new LinearLayout.LayoutParams(dp(width), -1));
         return button;
+    }
+
+    private TextView addToolbarIcon(LinearLayout parent, String glyph, String description,
+                                    View.OnClickListener listener) {
+        TextView view = addText(parent, glyph, 23, listener, 42);
+        view.setTextColor(TEXT);
+        view.setGravity(Gravity.CENTER);
+        view.setContentDescription(description);
+        return view;
     }
 
     private TextView addText(LinearLayout parent, String text, float size, View.OnClickListener listener, int width) {
@@ -494,7 +636,8 @@ public final class MainActivity extends Activity implements Board.Events {
     private void addTab(LinearLayout tabs, String label, boolean active, Runnable action) {
         TextView tab = addText(tabs, label, 14, v -> action.run(), 0);
         tab.setGravity(Gravity.CENTER);
-        tab.setTextColor(active ? 0xff0c7eaf : 0xff56636b);
+        tab.setTextColor(active ? ACCENT : MUTED);
+        tab.setBackgroundColor(active ? ACCENT_DIM : Color.TRANSPARENT);
         if (active) tab.setTypeface(null, Typeface.BOLD);
     }
 

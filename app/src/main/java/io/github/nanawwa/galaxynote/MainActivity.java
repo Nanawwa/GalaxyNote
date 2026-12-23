@@ -1,6 +1,7 @@
 package io.github.nanawwa.galaxynote;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -8,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -22,6 +24,8 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -74,6 +78,7 @@ final class MainActivity extends Activity implements Board.Events {
     private String selectedTool = "fountain";
     private String shape = "rect";
     private boolean penOnly;
+    private final OnBackInvokedCallback backCallback = this::handleBack;
 
     @Override
     public void onCreate(Bundle state) {
@@ -86,6 +91,10 @@ final class MainActivity extends Activity implements Board.Events {
             if (controller != null) controller.setSystemBarsAppearance(
                     WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
                     WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
         library = new Library(this);
         media = new Media(getContentResolver(), library);
@@ -107,6 +116,9 @@ final class MainActivity extends Activity implements Board.Events {
 
     @Override
     protected void onDestroy() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+        }
         save();
         io.shutdown();
         super.onDestroy();
@@ -155,10 +167,10 @@ final class MainActivity extends Activity implements Board.Events {
             addText(bar, "‹", 30, v -> showLibrary(), 48);
             title = addText(bar, current.title, 19, v -> renameNote(), 0);
             title.setTextColor(0xff182029);
-            title.setTypeface(null, 1);
+            title.setTypeface(null, Typeface.BOLD);
             addText(bar, "⋯", 27, this::editorMenu, 48);
         } else {
-            addText(bar, "GalaxyNote", 20, null, 0).setTypeface(null, 1);
+            addText(bar, "GalaxyNote", 20, null, 0).setTypeface(null, Typeface.BOLD);
             addText(bar, "⌕", 27, v -> searchDialog(), 48);
             addText(bar, "＋", 27, v -> createNote(), 48);
             addText(bar, "⋯", 27, this::libraryMenu, 48);
@@ -226,7 +238,7 @@ final class MainActivity extends Activity implements Board.Events {
         cover.setTextColor(note.cover);
         LinearLayout info = column();
         TextView name = addText(info, note.title, 17, null, 0);
-        name.setTypeface(null, 1);
+        name.setTypeface(null, Typeface.BOLD);
         addText(info, note.pages.size() + " 页 · " + ago(note.modified), 13, null, 0).setTextColor(0xff68747e);
         if (!note.tags.isEmpty()) addText(info, "#" + note.tags, 12, null, 0).setTextColor(0xff218ac0);
         card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
@@ -425,7 +437,7 @@ final class MainActivity extends Activity implements Board.Events {
         TextView tab = addText(tabs, label, 14, v -> action.run(), 0);
         tab.setGravity(Gravity.CENTER);
         tab.setTextColor(active ? 0xff0c7eaf : 0xff56636b);
-        if (active) tab.setTypeface(null, 1);
+        if (active) tab.setTypeface(null, Typeface.BOLD);
     }
 
     private void noteMenu(Notebook note, View anchor) {
@@ -720,11 +732,6 @@ final class MainActivity extends Activity implements Board.Events {
     }
 
     @Override
-    public void onBackPressed() {
-        if (!libraryMode) showLibrary(); else super.onBackPressed();
-    }
-
-    @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null || data.getData() == null) return;
@@ -768,4 +775,15 @@ final class MainActivity extends Activity implements Board.Events {
             });
         }
     }
+
+    private void handleBack() {
+        if (!libraryMode) showLibrary(); else finish();
+    }
+
+    @SuppressLint("GestureBackNavigation")
+    @Override
+    public void onBackPressed() {
+        handleBack();
+    }
+
 }

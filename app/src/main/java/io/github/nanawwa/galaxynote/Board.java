@@ -22,6 +22,7 @@ import io.github.nanawwa.galaxynote.Notebook.Sample;
 
 final class Board extends View {
     interface Events {
+        void focused(Board board);
         void changed();
         void selectionChanged();
         void openLink(String target);
@@ -337,6 +338,7 @@ final class Board extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
+            events.focused(this);
             pointerId = event.getPointerId(0);
             penPointer = event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
                     || event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER;

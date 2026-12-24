@@ -24,6 +24,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.inputmethod.InputMethodManager;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
@@ -41,9 +42,12 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.Space;
 import android.widget.PopupMenu;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.widget.Toast;
 
 import org.json.JSONException;
@@ -53,8 +57,10 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -79,13 +85,31 @@ public final class MainActivity extends Activity implements Board.Events {
     private Media media;
     private Notebook current;
     private Board board;
+    private Board secondaryBoard;
+    private Board activeBoard;
+    private LinearLayout editorWorkspace;
+    private LinearLayout editorPanelItems;
+    private View editorPanelView;
+    private TextView primaryCanvasTitle;
+    private TextView secondaryCanvasTitle;
+    private String editorPanelFilter = "all";
+    private LinearLayout libraryItems;
+    private boolean splitEditor;
+    private int secondaryPage;
+    private String editorPanel = "";
+    private String panelSearch = "";
     private int currentPage;
+    private String selectedLayerName = "";
     private boolean libraryMode = true;
     private boolean searchFavoriteOnly;
     private boolean searchTrash;
     private String selectedFolder = "";
     private String selectedTag = "";
     private String search = "";
+    private String librarySort = "modified";
+    private boolean libraryGridMode = true;
+    private boolean librarySelectMode;
+    private final Set<String> selectedNoteIds = new HashSet<>();
     private LinearLayout root;
     private LinearLayout body;
     private LinearLayout toolRow;
@@ -138,7 +162,63 @@ public final class MainActivity extends Activity implements Board.Events {
             Toast.makeText(this, "笔记库损坏，已启动空白库", Toast.LENGTH_LONG).show();
         }
         if (library.notes.isEmpty()) seed();
+        if (state != null) {
+            searchFavoriteOnly = state.getBoolean("library.favorite");
+            searchTrash = state.getBoolean("library.trash");
+            selectedFolder = state.getString("library.folder", "");
+            selectedTag = state.getString("library.tag", "");
+            search = state.getString("library.search", "");
+            libraryGridMode = state.getBoolean("library.grid", true);
+            librarySort = state.getString("library.sort", "modified");
+            selectedTool = state.getString("editor.tool", "fountain");
+            shape = state.getString("editor.shape", "rect");
+            ink = state.getInt("editor.ink", ink);
+            stroke = state.getFloat("editor.stroke", stroke);
+            penOnly = state.getBoolean("editor.penOnly", false);
+            String noteId = state.getString("editor.note");
+            for (Notebook note : library.notes) {
+                if (note.id.equals(noteId) && !note.trashed) {
+                    current = note;
+                    currentPage = Math.max(0, Math.min(state.getInt("editor.page"), note.pages.size() - 1));
+                    splitEditor = state.getBoolean("editor.split");
+                    secondaryPage = Math.max(0, Math.min(state.getInt("editor.secondaryPage"), note.pages.size() - 1));
+                    editorPanel = state.getString("editor.panel", "");
+                    editorPanelFilter = state.getString("editor.panelFilter", "all");
+                    panelSearch = state.getString("editor.panelSearch", "");
+                    selectedLayerName = state.getString("editor.layer", "");
+                    showEditor();
+                    return;
+                }
+            }
+        }
         showLibrary();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("library.favorite", searchFavoriteOnly);
+        state.putBoolean("library.trash", searchTrash);
+        state.putString("library.folder", selectedFolder);
+        state.putString("library.tag", selectedTag);
+        state.putString("library.search", search);
+        state.putBoolean("library.grid", libraryGridMode);
+        state.putString("library.sort", librarySort);
+        state.putString("editor.tool", selectedTool);
+        state.putString("editor.shape", shape);
+        state.putInt("editor.ink", ink);
+        state.putFloat("editor.stroke", stroke);
+        state.putBoolean("editor.penOnly", penOnly);
+        if (!libraryMode && current != null) {
+            state.putString("editor.note", current.id);
+            state.putInt("editor.page", currentPage);
+            state.putBoolean("editor.split", splitEditor);
+            state.putInt("editor.secondaryPage", secondaryPage);
+            state.putString("editor.panel", editorPanel);
+            state.putString("editor.panelFilter", editorPanelFilter);
+            state.putString("editor.panelSearch", panelSearch);
+            state.putString("editor.layer", selectedLayerName);
+        }
     }
 
     private void seed() {
@@ -209,7 +289,7 @@ public final class MainActivity extends Activity implements Board.Events {
         LinearLayout bar = row();
         bar.setPadding(dp(8), dp(4), dp(8), dp(4));
         bar.setBackgroundColor(PANEL);
-        if (editor && displayWidthDp() < 900) {
+        if (editor && windowWidthDp() < 900) {
             addToolbarIcon(bar, "‹", "返回笔记库", v -> showLibrary());
             addToolbarIcon(bar, "▤", "页面目录", v -> pageSidebar());
             title = addText(bar, current.title, 17, v -> renameNote(), 0);
@@ -217,7 +297,7 @@ public final class MainActivity extends Activity implements Board.Events {
             title.setTypeface(null, Typeface.BOLD);
             addToolbarIcon(bar, "✎", "书写模式", v -> {
                 selectedTool = "fountain";
-                board.setTool("fountain");
+                activeBoard.setTool("fountain");
                 refreshTools();
             });
             addToolbarIcon(bar, "⋯", "更多", this::editorMenu);
@@ -231,10 +311,10 @@ public final class MainActivity extends Activity implements Board.Events {
             title.setTextColor(TEXT);
             title.setTypeface(null, Typeface.BOLD);
             title.setGravity(Gravity.CENTER_VERTICAL);
-            addToolbarIcon(bar, "✎", "书写模式", v -> { selectedTool = "fountain"; board.setTool("fountain"); refreshTools(); });
-            addToolbarIcon(bar, "▱", "阅读模式", v -> { selectedTool = "read"; board.setTool("read"); refreshTools(); });
+            addToolbarIcon(bar, "✎", "书写模式", v -> { selectedTool = "fountain"; activeBoard.setTool("fountain"); refreshTools(); });
+            addToolbarIcon(bar, "▱", "阅读模式", v -> { selectedTool = "read"; activeBoard.setTool("read"); refreshTools(); });
             addToolbarIcon(bar, "A", "文字工具", v -> promptText());
-            addToolbarIcon(bar, "▱", "图层", v -> layersDialog());
+            addToolbarIcon(bar, "▱", "图层", v -> openEditorPanel("layers"));
             addToolbarIcon(bar, "＋", "添加页面", v -> addPage());
             addToolbarIcon(bar, "▤", "页面缩略图", v -> pageSidebar());
             addToolbarIcon(bar, "☷", "工具设置", v -> editorMenu(v));
@@ -275,7 +355,10 @@ public final class MainActivity extends Activity implements Board.Events {
         if (body.getChildCount() > 1) body.removeViews(1, body.getChildCount() - 1);
         LinearLayout workspace = row();
         workspace.setBackgroundColor(BG);
-        workspace.addView(libraryNavigation(), new LinearLayout.LayoutParams(dp(188), -1));
+        int sidebarWidth = isWideWindow() ? getResources().getDimensionPixelSize(R.dimen.library_sidebar_width) : 0;
+        if (sidebarWidth > 0) {
+            workspace.addView(libraryNavigation(), new LinearLayout.LayoutParams(sidebarWidth, -1));
+        }
 
         LinearLayout content = column();
         content.setPadding(dp(14), dp(12), dp(14), dp(18));
@@ -283,23 +366,190 @@ public final class MainActivity extends Activity implements Board.Events {
         heading.setTextColor(TEXT);
         heading.setTypeface(null, Typeface.BOLD);
 
-        android.widget.GridLayout grid = new android.widget.GridLayout(this);
-        float density = getResources().getDisplayMetrics().density;
-        int availableColumns = (int) (getResources().getDisplayMetrics().widthPixels / density) - 188 - 32;
-        grid.setColumnCount(Math.max(1, Math.min(8, availableColumns / 166)));
-        grid.setUseDefaultMargins(false);
-        for (Notebook note : filteredNotes()) grid.addView(noteCard(note));
-        if (grid.getChildCount() == 0) {
-            TextView empty = addText(content, searchTrash ? "回收站是空的" : "没有匹配的笔记", 16, null, -1);
-            empty.setTextColor(MUTED);
-            empty.setPadding(dp(20), dp(50), dp(20), dp(20));
-        }
-        ScrollViewCompat scroll = new ScrollViewCompat(this);
-        scroll.setFillViewport(true);
-        scroll.addView(grid);
-        content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout controls = row();
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.setPadding(0, dp(4), 0, dp(4));
+        EditText query = new EditText(this);
+        query.setSingleLine(true);
+        query.setTextSize(14);
+        query.setHint("搜索标题、文件夹或标签");
+        query.setText(search);
+        query.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                search = text.toString().trim();
+                updateLibraryItems();
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        controls.addView(query, new LinearLayout.LayoutParams(0, dp(44), 1));
+        controls.addView(button(libraryGridMode ? "▤ 网格" : "☷ 列表", v -> {
+            libraryGridMode = !libraryGridMode;
+            renderLibrary();
+        }, 82));
+        controls.addView(button("↕ 排序", this::sortLibraryMenu, 76));
+        controls.addView(button(librarySelectMode ? "完成" : "选择", v -> {
+            librarySelectMode = !librarySelectMode;
+            selectedNoteIds.clear();
+            renderLibrary();
+        }, 68));
+        content.addView(controls, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        libraryItems = column();
+        content.addView(libraryItems, new LinearLayout.LayoutParams(-1, 0, 1));
+        updateLibraryItems();
         workspace.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
         body.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private void updateLibraryItems() {
+        if (libraryItems == null) return;
+        libraryItems.removeAllViews();
+        List<Notebook> notes = filteredNotes();
+        if (notes.isEmpty()) {
+            TextView empty = addText(libraryItems, searchTrash ? "回收站是空的" : "没有匹配的笔记", 16, null, -1);
+            empty.setTextColor(MUTED);
+            empty.setPadding(dp(20), dp(50), dp(20), dp(20));
+            return;
+        }
+        libraryItems.addView(libraryGridMode ? notebookGrid(notes) : notebookList(notes),
+                new LinearLayout.LayoutParams(-1, 0, 1));
+        if (librarySelectMode) {
+            libraryItems.addView(bulkSelectionBar(), new LinearLayout.LayoutParams(-1, dp(52)));
+        }
+    }
+
+    private int windowWidthDp() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
+            return Math.round(bounds.width() / getResources().getDisplayMetrics().density);
+        }
+        return displayWidthDp();
+    }
+
+    private boolean isWideWindow() {
+        return windowWidthDp() >= 600;
+    }
+
+    private int sidebarWidthDp() {
+        return Math.round(getResources().getDimension(R.dimen.library_sidebar_width)
+                / getResources().getDisplayMetrics().density);
+    }
+
+    private void sortLibraryMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        String[] labels = {"最近修改", "名称升序", "名称降序", "页数最多"};
+        String[] values = {"modified", "title_asc", "title_desc", "pages"};
+        for (int i = 0; i < labels.length; i++) {
+            String value = values[i];
+            menu.getMenu().add((librarySort.equals(value) ? "✓  " : "") + labels[i])
+                    .setOnMenuItemClickListener(item -> {
+                        librarySort = value;
+                        updateLibraryItems();
+                        return true;
+                    });
+        }
+        menu.show();
+    }
+
+    private View bulkSelectionBar() {
+        LinearLayout bar = row();
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(8), 0, dp(8), 0);
+        bar.setBackgroundColor(PANEL_RAISED);
+        TextView count = addText(bar, "已选 " + selectedNoteIds.size() + " 本", 14, null, 0);
+        count.setTextColor(TEXT);
+        bar.addView(button("全选", v -> {
+            for (Notebook note : filteredNotes()) selectedNoteIds.add(note.id);
+            updateLibraryItems();
+        }, 66));
+        bar.addView(button("更多操作", this::bulkMenu, 94));
+        return bar;
+    }
+
+    private void bulkMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        boolean allFavorite = !selectedNoteIds.isEmpty();
+        for (Notebook note : library.notes) {
+            if (selectedNoteIds.contains(note.id) && !note.favorite) allFavorite = false;
+        }
+        boolean favorite = !allFavorite;
+        menu.getMenu().add(favorite ? "收藏所选笔记" : "取消所选收藏").setOnMenuItemClickListener(item -> {
+            for (Notebook note : library.notes) {
+                if (selectedNoteIds.contains(note.id)) note.favorite = favorite;
+            }
+            saveAsync();
+            renderLibrary();
+            return true;
+        });
+        menu.getMenu().add(searchTrash ? "恢复所选笔记" : "移到回收站").setOnMenuItemClickListener(item -> {
+            for (Notebook note : library.notes) {
+                if (selectedNoteIds.contains(note.id)) {
+                    note.trashed = !searchTrash;
+                    note.modified = System.currentTimeMillis();
+                }
+            }
+            selectedNoteIds.clear();
+            saveAsync();
+            renderLibrary();
+            return true;
+        });
+        menu.show();
+    }
+
+    private View notebookGrid(List<Notebook> notes) {
+        android.widget.GridLayout grid = new android.widget.GridLayout(this);
+        grid.setUseDefaultMargins(false);
+        int contentWidth = windowWidthDp() - (isWideWindow() ? sidebarWidthDp() : 0) - 54;
+        grid.setColumnCount(Math.max(1, Math.min(8, contentWidth / 166)));
+        for (Notebook note : notes) grid.addView(noteCard(note));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(grid);
+        return scroll;
+    }
+
+    private View notebookList(List<Notebook> notes) {
+        LinearLayout list = column();
+        list.setPadding(dp(8), dp(5), dp(8), dp(8));
+        for (Notebook note : notes) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(112));
+            params.bottomMargin = dp(5);
+            list.addView(noteListItem(note), params);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        return scroll;
+    }
+
+    private View noteListItem(Notebook note) {
+        LinearLayout item = row();
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(9), dp(6), dp(9), dp(6));
+        item.setBackgroundColor(PANEL);
+        item.setOnClickListener(v -> {
+            if (librarySelectMode) toggleNoteSelection(note);
+            else openNote(note);
+        });
+        PageThumbnail preview = new PageThumbnail(note.pages.get(0), -1, false);
+        item.addView(preview, new LinearLayout.LayoutParams(dp(68), dp(88)));
+        LinearLayout details = column();
+        details.setGravity(Gravity.CENTER_VERTICAL);
+        details.setPadding(dp(14), 0, dp(4), 0);
+        TextView name = addText(details, note.title, 16, null, -1);
+        name.setTextColor(TEXT);
+        name.setTypeface(null, Typeface.BOLD);
+        TextView metadata = addText(details, note.pages.size() + " 页 · " +
+                (note.folder.isEmpty() ? "未分类" : note.folder) + " · " + ago(note.modified), 12, null, -1);
+        metadata.setTextColor(MUTED);
+        if (!note.tags.isEmpty()) {
+            TextView tags = addText(details, note.tags.replace(',', ' '), 12, null, -1);
+            tags.setTextColor(MUTED);
+        }
+        item.addView(details, new LinearLayout.LayoutParams(0, -1, 1));
+        item.addView(button(librarySelectMode ? (selectedNoteIds.contains(note.id) ? "✓" : "○") : "⋯",
+                v -> librarySelectMode ? toggleNoteSelection(note) : noteMenu(note, v), 48));
+        return item;
     }
 
     private View libraryNavigation() {
@@ -372,10 +622,19 @@ public final class MainActivity extends Activity implements Board.Events {
             if (!selectedFolder.isEmpty() && !"__uncategorized__".equals(selectedFolder)
                     && !selectedFolder.equals(note.folder)) continue;
             if (!selectedTag.isEmpty() && !hasTag(note, selectedTag)) continue;
-            if (!search.isEmpty() && !note.title.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT))) continue;
+            String query = search.toLowerCase(Locale.ROOT);
+            if (!query.isEmpty() && !note.title.toLowerCase(Locale.ROOT).contains(query)
+                    && !note.folder.toLowerCase(Locale.ROOT).contains(query)
+                    && !note.tags.toLowerCase(Locale.ROOT).contains(query)) continue;
             result.add(note);
         }
-        result.sort(Comparator.comparingLong((Notebook n) -> n.modified).reversed());
+        Comparator<Notebook> order = switch (librarySort) {
+            case "title_asc" -> Comparator.comparing(n -> n.title.toLowerCase(Locale.ROOT));
+            case "title_desc" -> Comparator.comparing((Notebook n) -> n.title.toLowerCase(Locale.ROOT)).reversed();
+            case "pages" -> Comparator.comparingInt((Notebook n) -> n.pages.size()).reversed();
+            default -> Comparator.comparingLong((Notebook n) -> n.modified).reversed();
+        };
+        result.sort(order);
         return result;
     }
 
@@ -394,7 +653,10 @@ public final class MainActivity extends Activity implements Board.Events {
         background.setColor(PANEL);
         background.setCornerRadius(dp(7));
         card.setBackground(background);
-        card.setOnClickListener(v -> openNote(note));
+        card.setOnClickListener(v -> {
+            if (librarySelectMode) toggleNoteSelection(note);
+            else openNote(note);
+        });
         PageThumbnail preview = new PageThumbnail(note.pages.get(0), -1, false);
         preview.setBackgroundColor(Color.WHITE);
         card.addView(preview, new LinearLayout.LayoutParams(dp(136), dp(166)));
@@ -407,15 +669,22 @@ public final class MainActivity extends Activity implements Board.Events {
         meta.setTextColor(MUTED);
         meta.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout actions = row();
-        TextView star = addText(actions, note.favorite ? "★" : "☆", 19, v -> {
-            note.favorite = !note.favorite;
-            note.modified = System.currentTimeMillis();
-            saveAsync(); renderLibrary();
-        }, 42);
-        star.setGravity(Gravity.CENTER);
-        star.setTextColor(note.favorite ? 0xffffc857 : MUTED);
-        TextView more = addText(actions, "⋯", 21, v -> noteMenu(note, v), 42);
-        more.setGravity(Gravity.CENTER);
+        if (librarySelectMode) {
+            TextView selected = addText(actions, selectedNoteIds.contains(note.id) ? "✓ 已选择" : "○ 选择",
+                    14, v -> toggleNoteSelection(note), -1);
+            selected.setGravity(Gravity.CENTER);
+            selected.setTextColor(selectedNoteIds.contains(note.id) ? ACCENT : MUTED);
+        } else {
+            TextView star = addText(actions, note.favorite ? "★" : "☆", 19, v -> {
+                note.favorite = !note.favorite;
+                note.modified = System.currentTimeMillis();
+                saveAsync(); renderLibrary();
+            }, 42);
+            star.setGravity(Gravity.CENTER);
+            star.setTextColor(note.favorite ? 0xffffc857 : MUTED);
+            TextView more = addText(actions, "⋯", 21, v -> noteMenu(note, v), 42);
+            more.setGravity(Gravity.CENTER);
+        }
         actions.setGravity(Gravity.CENTER);
         card.addView(actions, new LinearLayout.LayoutParams(-1, dp(30)));
         android.widget.GridLayout.LayoutParams params = new android.widget.GridLayout.LayoutParams();
@@ -424,6 +693,11 @@ public final class MainActivity extends Activity implements Board.Events {
         params.setMargins(dp(6), dp(6), dp(6), dp(10));
         card.setLayoutParams(params);
         return card;
+    }
+
+    private void toggleNoteSelection(Notebook note) {
+        if (!selectedNoteIds.add(note.id)) selectedNoteIds.remove(note.id);
+        updateLibraryItems();
     }
 
     private void openNote(Notebook note) {
@@ -436,16 +710,361 @@ public final class MainActivity extends Activity implements Board.Events {
 
     private void showEditor() {
         base(true);
+        editorPanelView = null;
+        primaryCanvasTitle = null;
+        secondaryCanvasTitle = null;
         board = new Board(this, this, (asset, page) -> {
             try { return media.bitmap(asset, page); } catch (IOException error) { return null; }
         });
+        activeBoard = board;
         board.setBackgroundColor(PAPER_AREA);
         body.addView(editorTabs(), new LinearLayout.LayoutParams(-1, dp(38)));
         loadPage();
-        body.addView(board, new LinearLayout.LayoutParams(-1, 0, 1));
+        editorWorkspace = row();
+        editorWorkspace.setBackgroundColor(PAPER_AREA);
+        if (splitEditor && current.pages.size() > 1) {
+            secondaryPage = Math.max(0, Math.min(secondaryPage, current.pages.size() - 1));
+            if (secondaryPage == currentPage) secondaryPage = (currentPage + 1) % current.pages.size();
+            LinearLayout primary = editorCanvas("画布 1", board, currentPage);
+            editorWorkspace.addView(primary, new LinearLayout.LayoutParams(0, -1, 1));
+            secondaryBoard = new Board(this, this, (asset, page) -> {
+                try { return media.bitmap(asset, page); } catch (IOException error) { return null; }
+            });
+            secondaryBoard.setBackgroundColor(PAPER_AREA);
+            secondaryBoard.setPage(current.pages.get(secondaryPage));
+            if (!selectedTool.equals("text") && !selectedTool.equals("image")) {
+                secondaryBoard.setTool(selectedTool);
+            }
+            secondaryBoard.ink = ink;
+            secondaryBoard.width = stroke;
+            secondaryBoard.shape = shape;
+            secondaryBoard.penOnly = penOnly;
+            LinearLayout secondary = editorCanvas("画布 2", secondaryBoard, secondaryPage);
+            editorWorkspace.addView(secondary, new LinearLayout.LayoutParams(0, -1, 1));
+        } else {
+            splitEditor = false;
+            secondaryBoard = null;
+            editorWorkspace.addView(board, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        if (!editorPanel.isEmpty()) {
+            editorPanelView = editorSidebar();
+            editorWorkspace.addView(editorPanelView,
+                    new LinearLayout.LayoutParams(editorPanelWidth(), -1));
+        }
+        body.addView(editorWorkspace, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(pageStrip(), new LinearLayout.LayoutParams(-1, dp(58)));
         root.addView(editorTools(), new LinearLayout.LayoutParams(-1, dp(54)));
         root.addView(editorFooter(), new LinearLayout.LayoutParams(-1, dp(48)));
+    }
+
+    private LinearLayout editorCanvas(String label, Board canvas, int pageIndex) {
+        LinearLayout container = column();
+        container.setBackgroundColor(PAPER_AREA);
+        if (splitEditor) {
+            TextView heading = addText(container, label + " · 第 " + (pageIndex + 1) + " 页", 12, null, -1);
+            heading.setTextColor(MUTED);
+            heading.setGravity(Gravity.CENTER);
+            heading.setBackgroundColor(PANEL);
+            if (label.equals("画布 1")) primaryCanvasTitle = heading;
+            else secondaryCanvasTitle = heading;
+            container.addView(canvas, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+            container.addView(canvas, new LinearLayout.LayoutParams(-1, -1));
+        }
+        return container;
+    }
+
+    private int editorPanelWidth() {
+        int id = switch (editorPanel) {
+            case "bookmarks" -> R.dimen.editor_sidebar_level_two_width;
+            case "search" -> R.dimen.editor_sidebar_level_three_width;
+            case "layers" -> R.dimen.editor_sidebar_level_four_width;
+            default -> R.dimen.editor_sidebar_width;
+        };
+        int requested = getResources().getDimensionPixelSize(id);
+        int defaultWidth = getResources().getDimensionPixelSize(R.dimen.editor_sidebar_width);
+        return Math.min(requested, Math.max(defaultWidth, dp(windowWidthDp() - 480)));
+    }
+
+    private void updateEditorPanelLayout() {
+        if (editorWorkspace == null) return;
+        if (editorPanelView != null) {
+            editorWorkspace.removeView(editorPanelView);
+            editorPanelView = null;
+        }
+        editorPanelItems = null;
+        if (!editorPanel.isEmpty()) {
+            editorPanelView = editorSidebar();
+            editorWorkspace.addView(editorPanelView,
+                    new LinearLayout.LayoutParams(editorPanelWidth(), -1));
+        }
+    }
+
+    private View editorSidebar() {
+        if (editorPanel.equals("layers")) return layerSidebar();
+        LinearLayout panel = column();
+        panel.setPadding(dp(10), dp(8), dp(10), dp(8));
+        panel.setBackgroundColor(PANEL);
+        LinearLayout heading = row();
+        TextView name = addText(heading, switch (editorPanel) {
+            case "bookmarks" -> "书签";
+            case "search" -> "查找页面";
+            case "layers" -> "图层";
+            default -> "页面目录";
+        }, 18, null, 0);
+        name.setTextColor(TEXT);
+        name.setTypeface(null, Typeface.BOLD);
+        heading.addView(button("×", v -> {
+            editorPanel = "";
+            updateEditorPanelLayout();
+        }, 42));
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(44)));
+        LinearLayout navigation = row();
+        addTab(navigation, "全部", editorPanelFilter.equals("all"), () -> {
+            editorPanelFilter = "all";
+            updateEditorPanelItems();
+        });
+        addTab(navigation, "书签", editorPanelFilter.equals("bookmarked"), () -> {
+            editorPanelFilter = "bookmarked";
+            updateEditorPanelItems();
+        });
+        addTab(navigation, "目录", editorPanelFilter.equals("titled"), () -> {
+            editorPanelFilter = "titled";
+            updateEditorPanelItems();
+        });
+        panel.addView(navigation, new LinearLayout.LayoutParams(-1, dp(42)));
+        EditText query = new EditText(this);
+        query.setSingleLine(true);
+        query.setTextSize(14);
+        query.setHint("搜索页面标题");
+        query.setText(panelSearch);
+        query.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                panelSearch = text.toString().trim();
+                updateEditorPanelItems();
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        panel.addView(query, new LinearLayout.LayoutParams(-1, dp(44)));
+        editorPanelItems = column();
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(editorPanelItems);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        panel.addView(button("＋ 新建页面", v -> addPage(), -1),
+                new LinearLayout.LayoutParams(-1, dp(46)));
+        updateEditorPanelItems();
+        return panel;
+    }
+
+    private View layerSidebar() {
+        LinearLayout panel = column();
+        panel.setPadding(dp(10), dp(8), dp(10), dp(8));
+        panel.setBackgroundColor(PANEL);
+        LinearLayout heading = row();
+        TextView name = addText(heading, "图层", 18, null, 0);
+        name.setTextColor(TEXT);
+        name.setTypeface(null, Typeface.BOLD);
+        heading.addView(button("×", v -> {
+            editorPanel = "";
+            updateEditorPanelLayout();
+        }, 42));
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(44)));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout layers = column();
+        List<Notebook.Layer> values = current.pages.get(currentPage).layers;
+        for (int i = values.size() - 1; i >= 0; i--) {
+            Notebook.Layer layer = values.get(i);
+            LinearLayout item = row();
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            if (layer == board.layer()) item.setBackgroundColor(ACCENT_DIM);
+            TextView select = addText(item, layer.name, 14, v -> {
+                selectedLayerName = layer.name;
+                board.selectLayer(layer);
+                activeBoard = board;
+                for (int rowIndex = 0; rowIndex < layers.getChildCount(); rowIndex++) {
+                    View rowView = layers.getChildAt(rowIndex);
+                    Notebook.Layer rowLayer = values.get(values.size() - rowIndex - 1);
+                    rowView.setBackgroundColor(rowLayer == layer ? ACCENT_DIM : Color.TRANSPARENT);
+                }
+            }, 0);
+            select.setTextColor(TEXT);
+            CheckBox visible = new CheckBox(this);
+            visible.setText("显");
+            visible.setTextSize(10);
+            visible.setButtonTintList(android.content.res.ColorStateList.valueOf(
+                    layer.visible ? ACCENT : MUTED));
+            visible.setChecked(layer.visible);
+            visible.setContentDescription("显示图层 " + layer.name);
+            visible.setOnCheckedChangeListener((button, checked) -> {
+                layer.visible = checked;
+                board.invalidate();
+                if (secondaryBoard != null) secondaryBoard.invalidate();
+                saveAsync();
+            });
+            item.addView(visible, new LinearLayout.LayoutParams(dp(42), -1));
+            CheckBox locked = new CheckBox(this);
+            locked.setText("锁");
+            locked.setTextSize(10);
+            locked.setButtonTintList(android.content.res.ColorStateList.valueOf(
+                    layer.locked ? ACCENT : MUTED));
+            locked.setChecked(layer.locked);
+            locked.setContentDescription("锁定图层 " + layer.name);
+            locked.setOnCheckedChangeListener((button, checked) -> {
+                layer.locked = checked;
+                saveAsync();
+            });
+            item.addView(locked, new LinearLayout.LayoutParams(dp(42), -1));
+            item.addView(button("⋯", v -> layerMenu(layer, v), 38));
+            layers.addView(item, new LinearLayout.LayoutParams(-1, dp(50)));
+        }
+        scroll.addView(layers);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        panel.addView(button("＋ 新增图层", v -> {
+            Notebook.Page page = current.pages.get(currentPage);
+            Notebook.Layer layer = new Notebook.Layer(String.valueOf(page.layers.size() + 1));
+            page.layers.add(layer);
+            selectedLayerName = layer.name;
+            board.selectLayer(layer);
+            if (secondaryBoard != null && secondaryPage == currentPage) secondaryBoard.selectLayer(layer);
+            saveAsync();
+            updateEditorPanelLayout();
+        }, -1), new LinearLayout.LayoutParams(-1, dp(46)));
+        return panel;
+    }
+
+    private void layerMenu(Notebook.Layer layer, View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("重命名图层").setOnMenuItemClickListener(item -> {
+            EditText input = new EditText(this);
+            input.setText(layer.name);
+            new AlertDialog.Builder(this).setTitle("图层名称").setView(input)
+                    .setNegativeButton("取消", null).setPositiveButton("保存", (dialog, which) -> {
+                        String value = input.getText().toString().trim();
+                        if (!value.isEmpty()) {
+                            if (selectedLayerName.equals(layer.name)) selectedLayerName = value;
+                            layer.name = value;
+                        }
+                        saveAsync();
+                        if (editorPanel.equals("layers")) updateEditorPanelLayout();
+                    }).show();
+            return true;
+        });
+        if (current.pages.get(currentPage).layers.size() > 1) {
+            menu.getMenu().add("删除图层").setOnMenuItemClickListener(item -> {
+                new AlertDialog.Builder(this).setTitle("删除图层")
+                        .setMessage("删除图层“" + layer.name + "”及其中的全部内容？")
+                        .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, which) -> {
+                            Notebook.Page page = current.pages.get(currentPage);
+                            page.layers.remove(layer);
+                            Notebook.Layer replacement = page.layers.get(page.layers.size() - 1);
+                            selectedLayerName = replacement.name;
+                            if (board.layer() == layer) board.selectLayer(replacement);
+                            if (secondaryBoard != null && secondaryPage == currentPage
+                                    && secondaryBoard.layer() == layer) secondaryBoard.selectLayer(replacement);
+                            saveAsync();
+                            updateEditorPanelLayout();
+                        }).show();
+                return true;
+            });
+        }
+        menu.show();
+    }
+
+    private void openEditorPanel(String panel) {
+        editorPanel = panel;
+        editorPanelFilter = panel.equals("bookmarks") ? "bookmarked" : "all";
+        panelSearch = "";
+        updateEditorPanelLayout();
+    }
+
+    private void updateEditorPanelItems() {
+        if (editorPanelItems == null) return;
+        editorPanelItems.removeAllViews();
+        String query = panelSearch.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < current.pages.size(); i++) {
+            int index = i;
+            Notebook.Page page = current.pages.get(i);
+            if (editorPanelFilter.equals("bookmarked") && !page.bookmarked) continue;
+            if (editorPanelFilter.equals("titled") && page.title.isEmpty()) continue;
+            if (!query.isEmpty() && !page.title.toLowerCase(Locale.ROOT).contains(query)
+                    && !("第 " + (i + 1) + " 页").contains(query)) continue;
+            LinearLayout item = row();
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(5), dp(5), dp(5), dp(5));
+            if (index == currentPage) item.setBackgroundColor(ACCENT_DIM);
+            item.addView(new PageThumbnail(page, index, index == currentPage),
+                    new LinearLayout.LayoutParams(dp(52), dp(66)));
+            TextView pageName = addText(item, (page.bookmarked ? "★ " : "")
+                    + (page.title.isEmpty() ? "第 " + (index + 1) + " 页" : page.title), 14,
+                    v -> selectEditorPage(index), 0);
+            pageName.setTextColor(TEXT);
+            pageName.setMaxLines(2);
+            item.addView(button("⋯", v -> editorPageMenu(index, v), 40));
+            item.setOnClickListener(v -> selectEditorPage(index));
+            editorPanelItems.addView(item, new LinearLayout.LayoutParams(-1, dp(76)));
+        }
+        if (editorPanelItems.getChildCount() == 0) {
+            TextView empty = addText(editorPanelItems, "没有匹配的页面", 14, null, -1);
+            empty.setTextColor(MUTED);
+            empty.setPadding(dp(10), dp(24), dp(10), dp(10));
+        }
+    }
+
+    private void selectEditorPage(int page) {
+        int previous = currentPage;
+        currentPage = page;
+        loadPage();
+        if (splitEditor && secondaryPage == page && previous != page && secondaryBoard != null) {
+            secondaryPage = previous;
+            secondaryBoard.setPage(current.pages.get(secondaryPage));
+            secondaryBoard.ink = ink;
+            secondaryBoard.width = stroke;
+            secondaryBoard.shape = shape;
+            secondaryBoard.penOnly = penOnly;
+        }
+        if (primaryCanvasTitle != null) primaryCanvasTitle.setText("画布 1 · 第 " + (currentPage + 1) + " 页");
+        if (secondaryCanvasTitle != null) secondaryCanvasTitle.setText("画布 2 · 第 " + (secondaryPage + 1) + " 页");
+        rebuildPageStrip();
+        updateEditorPanelItems();
+    }
+
+    private void editorPageMenu(int pageIndex, View anchor) {
+        Notebook.Page page = current.pages.get(pageIndex);
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(page.bookmarked ? "移除书签" : "添加书签").setOnMenuItemClickListener(item -> {
+            page.bookmarked = !page.bookmarked;
+            saveAsync();
+            rebuildPageStrip();
+            updateEditorPanelItems();
+            return true;
+        });
+        menu.getMenu().add("重命名页面").setOnMenuItemClickListener(item -> {
+            EditText input = new EditText(this);
+            input.setText(page.title);
+            new AlertDialog.Builder(this).setTitle("页面标题").setView(input)
+                    .setNegativeButton("取消", null).setPositiveButton("保存", (dialog, which) -> {
+                        page.title = input.getText().toString().trim();
+                        saveAsync();
+                        updateEditorPanelItems();
+                    }).show();
+            return true;
+        });
+        if (current.pages.size() > 1) menu.getMenu().add("删除页面").setOnMenuItemClickListener(item -> {
+            new AlertDialog.Builder(this).setTitle("删除页面")
+                    .setMessage("删除“" + (page.title.isEmpty() ? "第 " + (pageIndex + 1) + " 页" : page.title) + "”？")
+                    .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, which) -> {
+                        current.pages.remove(pageIndex);
+                        if (currentPage > pageIndex) currentPage--;
+                        else if (currentPage == pageIndex) currentPage = Math.min(pageIndex, current.pages.size() - 1);
+                        if (secondaryPage > pageIndex) secondaryPage--;
+                        else if (secondaryPage == pageIndex) secondaryPage = Math.min(pageIndex, current.pages.size() - 1);
+                        showEditor();
+                        saveAsync();
+                    }).show();
+            return true;
+        });
+        menu.show();
     }
 
     private View editorTabs() {
@@ -470,11 +1089,11 @@ public final class MainActivity extends Activity implements Board.Events {
         toolRow.setBackgroundColor(PANEL);
         toolRow.setGravity(Gravity.CENTER_VERTICAL);
         Button undo = button("↶", v -> {
-            board.undo();
+            activeBoard.undo();
             saveAsync();
         }, 44);
         Button redo = button("↷", v -> {
-            board.redo();
+            activeBoard.redo();
             saveAsync();
         }, 44);
         toolRow.addView(undo);
@@ -509,25 +1128,31 @@ public final class MainActivity extends Activity implements Board.Events {
         TextView button = addText(row, label, 13, v -> {
             selectedTool = tool;
             if (tool.equals("text")) {
+                status.setText(toolLabel(tool));
+                refreshTools();
                 promptText();
                 return;
             }
             if (tool.equals("image")) {
+                status.setText(toolLabel(tool));
+                refreshTools();
                 pickImage();
                 return;
             }
             if (tool.equals("shape")) {
+                refreshTools();
                 shapeMenu(v);
                 return;
             }
             if (tool.equals("select")) {
+                refreshTools();
                 lassoMenu(v);
                 return;
             }
-            board.setTool(tool);
-            board.ink = ink;
-            board.width = stroke;
-            board.shape = shape;
+            activeBoard.setTool(tool);
+            activeBoard.ink = ink;
+            activeBoard.width = stroke;
+            activeBoard.shape = shape;
             status.setText(toolLabel(tool));
             refreshTools();
         }, 54);
@@ -583,9 +1208,7 @@ public final class MainActivity extends Activity implements Board.Events {
             int page = i;
             PageThumbnail thumbnail = new PageThumbnail(current.pages.get(i), i, i == currentPage);
             thumbnail.setOnClickListener(v -> {
-                currentPage = page;
-                loadPage();
-                rebuildPageStrip();
+                selectEditorPage(page);
             });
             pageStripRow.addView(thumbnail, new LinearLayout.LayoutParams(dp(54), dp(50)));
         }
@@ -598,7 +1221,7 @@ public final class MainActivity extends Activity implements Board.Events {
         footer.setPadding(dp(8), dp(2), dp(8), dp(2));
         footer.setBackgroundColor(PANEL);
         status = addText(footer, "钢笔", 13, v -> {
-            if (board != null && board.hasSelection()) selectionMenu(v);
+            if (activeBoard != null && activeBoard.hasSelection()) selectionMenu(v);
             else inkMenu();
         }, 0);
         status.setGravity(Gravity.CENTER_VERTICAL);
@@ -610,7 +1233,19 @@ public final class MainActivity extends Activity implements Board.Events {
 
     private void loadPage() {
         current.openedPage = currentPage;
-        board.setPage(current.pages.get(currentPage));
+        activeBoard = board;
+        Notebook.Page page = current.pages.get(currentPage);
+        board.setPage(page);
+        if (!selectedTool.equals("text") && !selectedTool.equals("image")) {
+            board.setTool(selectedTool);
+        }
+        for (Notebook.Layer layer : page.layers) {
+            if (layer.name.equals(selectedLayerName)) {
+                board.selectLayer(layer);
+                break;
+            }
+        }
+        selectedLayerName = board.layer().name;
         board.ink = ink;
         board.width = stroke;
         board.shape = shape;
@@ -769,11 +1404,33 @@ public final class MainActivity extends Activity implements Board.Events {
             return true;
         });
         menu.getMenu().add("图层").setOnMenuItemClickListener(item -> {
-            layersDialog();
+            openEditorPanel("layers");
             return true;
         });
         menu.getMenu().add("页面目录").setOnMenuItemClickListener(item -> {
             pageSidebar();
+            return true;
+        });
+        menu.getMenu().add("页面书签").setOnMenuItemClickListener(item -> {
+            openEditorPanel("bookmarks");
+            return true;
+        });
+        menu.getMenu().add("搜索页面").setOnMenuItemClickListener(item -> {
+            openEditorPanel("search");
+            return true;
+        });
+        menu.getMenu().add(splitEditor ? "关闭双画布" : "开启双画布").setOnMenuItemClickListener(item -> {
+            if (current.pages.size() < 2 && !splitEditor) {
+                Toast.makeText(this, "请先添加第二页", Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            if (!splitEditor && !isWideWindow()) {
+                Toast.makeText(this, "请扩大窗口后开启双画布", Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            splitEditor = !splitEditor;
+            secondaryPage = splitEditor ? (currentPage + 1) % current.pages.size() : currentPage;
+            showEditor();
             return true;
         });
         menu.getMenu().add("录音").setOnMenuItemClickListener(item -> {
@@ -805,6 +1462,8 @@ public final class MainActivity extends Activity implements Board.Events {
     private String exportFormat;
     private boolean exportTape;
     private int exportPage;
+    private Board imageTargetBoard;
+    private int imageTargetPage;
 
     private void startRecording() {
         if (recorder != null) {
@@ -980,17 +1639,17 @@ public final class MainActivity extends Activity implements Board.Events {
     private void selectionMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("复制选区").setOnMenuItemClickListener(item -> {
-            board.editSelection(true);
+            activeBoard.editSelection(true);
             saveAsync();
             return true;
         });
         menu.getMenu().add("删除选区").setOnMenuItemClickListener(item -> {
-            board.editSelection(false);
+            activeBoard.editSelection(false);
             saveAsync();
             return true;
         });
         menu.getMenu().add("取消选择").setOnMenuItemClickListener(item -> {
-            board.clearSelection();
+            activeBoard.clearSelection();
             return true;
         });
         menu.show();
@@ -1000,14 +1659,14 @@ public final class MainActivity extends Activity implements Board.Events {
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add("自由套索").setOnMenuItemClickListener(item -> {
             selectedTool = "select";
-            board.setTool("select");
+            activeBoard.setTool("select");
             status.setText("自由套索");
             refreshTools();
             return true;
         });
         menu.getMenu().add("矩形套索").setOnMenuItemClickListener(item -> {
             selectedTool = "select";
-            board.setTool("selectRect");
+            activeBoard.setTool("selectRect");
             status.setText("矩形套索");
             refreshTools();
             return true;
@@ -1016,17 +1675,10 @@ public final class MainActivity extends Activity implements Board.Events {
     }
 
     private void pageSidebar() {
-        String[] items = new String[current.pages.size()];
-        for (int i = 0; i < current.pages.size(); i++) {
-            Notebook.Page page = current.pages.get(i);
-            String name = page.title.isEmpty() ? "未命名页面" : page.title;
-            items[i] = (page.bookmarked ? "★ " : "") + "第" + (i + 1) + "页 · " + name;
-        }
-        new AlertDialog.Builder(this).setTitle("页面目录")
-                .setItems(items, (dialog, which) -> {
-                    currentPage = which;
-                    showEditor();
-                }).setNegativeButton("关闭", null).show();
+        editorPanel = editorPanel.equals("pages") ? "" : "pages";
+        editorPanelFilter = "all";
+        panelSearch = "";
+        updateEditorPanelLayout();
     }
 
     private void promptText() {
@@ -1034,12 +1686,14 @@ public final class MainActivity extends Activity implements Board.Events {
         input.setHint("输入文字");
         new AlertDialog.Builder(this).setTitle("插入文字").setView(input)
                 .setNegativeButton("取消", null).setPositiveButton("插入", (d, w) -> {
-                    board.insert("text", input.getText().toString(), ink, Math.max(14, stroke * 5), 1);
+                    activeBoard.insert("text", input.getText().toString(), ink, Math.max(14, stroke * 5), 1);
                     saveAsync();
                 }).show();
     }
 
     private void pickImage() {
+        imageTargetBoard = activeBoard;
+        imageTargetPage = activeBoard == secondaryBoard ? secondaryPage : currentPage;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         startActivityForResult(intent, PICK_IMAGE);
@@ -1156,7 +1810,9 @@ public final class MainActivity extends Activity implements Board.Events {
         form.addView(only);
         new AlertDialog.Builder(this).setTitle("设置").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("保存", (d, w) -> {
-                    penOnly = only.isChecked(); if (board != null) board.penOnly = penOnly;
+                    penOnly = only.isChecked();
+                    if (board != null) board.penOnly = penOnly;
+                    if (secondaryBoard != null) secondaryBoard.penOnly = penOnly;
                 }).show();
     }
 
@@ -1175,7 +1831,7 @@ public final class MainActivity extends Activity implements Board.Events {
                     stroke = Math.max(.5f, size.getProgress() / 8f);
                     int[] values = {0xff202630, 0xff187ca6, 0xffd64545, 0xff2e8b57, 0xff7655a5};
                     ink = values[Math.max(0, Math.min(values.length - 1, color.getSelectedItemPosition()))];
-                    if (board != null) { board.width = stroke; board.ink = ink; }
+                    if (activeBoard != null) { activeBoard.width = stroke; activeBoard.ink = ink; }
                 }).show();
     }
 
@@ -1183,7 +1839,7 @@ public final class MainActivity extends Activity implements Board.Events {
         PopupMenu menu = new PopupMenu(this, anchor);
         String[][] options = {{"矩形", "rect"}, {"圆形", "oval"}, {"直线", "line"}, {"箭头", "arrow"}, {"三角形", "triangle"}, {"表格", "table"}};
         for (String[] option : options) menu.getMenu().add(option[0]).setOnMenuItemClickListener(item -> {
-            shape = option[1]; selectedTool = "shape"; board.setTool("shape"); board.shape = shape; return true;
+            shape = option[1]; selectedTool = "shape"; activeBoard.setTool("shape"); activeBoard.shape = shape; return true;
         });
         menu.show();
     }
@@ -1215,44 +1871,10 @@ public final class MainActivity extends Activity implements Board.Events {
                     page.infinite = infinite.isChecked();
                     page.bookmarked = bookmarked.isChecked();
                     board.setPage(page);
+                    if (secondaryBoard != null && secondaryPage == currentPage) secondaryBoard.setPage(page);
                     rebuildPageStrip();
+                    updateEditorPanelItems();
                     saveAsync();
-                }).show();
-    }
-
-    private void layersDialog() {
-        LinearLayout list = column();
-        for (int i = current.pages.get(currentPage).layers.size() - 1; i >= 0; i--) {
-            Notebook.Layer layer = current.pages.get(currentPage).layers.get(i);
-            LinearLayout layerRow = row();
-            Button select = button(layer.name, v -> {
-                board.selectLayer(layer);
-                status.setText("图层 · " + layer.name);
-            }, 92);
-            layerRow.addView(select);
-            CheckBox visible = new CheckBox(this);
-            visible.setText("显示");
-            visible.setChecked(layer.visible);
-            visible.setOnCheckedChangeListener((button, checked) -> {
-                layer.visible = checked;
-                board.invalidate();
-                saveAsync();
-            });
-            layerRow.addView(visible, new LinearLayout.LayoutParams(0, -1, 1));
-            CheckBox locked = new CheckBox(this);
-            locked.setText("锁定");
-            locked.setChecked(layer.locked);
-            locked.setOnCheckedChangeListener((button, checked) -> {
-                layer.locked = checked;
-                saveAsync();
-            });
-            layerRow.addView(locked, new LinearLayout.LayoutParams(0, -1, 1));
-            list.addView(layerRow);
-        }
-        new AlertDialog.Builder(this).setTitle("图层").setView(list)
-                .setNegativeButton("关闭", null).setPositiveButton("新增图层", (d, w) -> {
-                    current.pages.get(currentPage).layers.add(new Notebook.Layer(String.valueOf(current.pages.get(currentPage).layers.size() + 1)));
-                    board.setPage(current.pages.get(currentPage)); saveAsync();
                 }).show();
     }
 
@@ -1328,6 +1950,17 @@ public final class MainActivity extends Activity implements Board.Events {
     }
 
     @Override
+    public void focused(Board source) {
+        activeBoard = source;
+        selectedTool = source.tool;
+        ink = source.ink;
+        stroke = source.width;
+        shape = source.shape;
+        if (status != null) status.setText(toolLabel(selectedTool));
+        refreshTools();
+    }
+
+    @Override
     public void changed() {
         current.modified = System.currentTimeMillis();
         saveAsync();
@@ -1336,7 +1969,7 @@ public final class MainActivity extends Activity implements Board.Events {
 
     @Override
     public void selectionChanged() {
-        if (status != null && board != null && board.hasSelection()) status.setText("已选择");
+        if (status != null && activeBoard != null && activeBoard.hasSelection()) status.setText("已选择");
     }
 
     @Override
@@ -1378,21 +2011,32 @@ public final class MainActivity extends Activity implements Board.Events {
                 try {
                     String asset = media.copy(uri, "image");
                     main.post(() -> {
-                        board.insert("image", asset, 0xffffffff, 1, 1);
-                        Notebook.Mark last = current.pages.get(currentPage).layers.get(0).marks.get(
-                                current.pages.get(currentPage).layers.get(0).marks.size() - 1);
+                        Board target = imageTargetBoard == null ? board : imageTargetBoard;
+                        Notebook.Page targetPage = current.pages.get(imageTargetPage);
+                        List<Notebook.Mark> marks = target.layer().marks;
+                        int markCount = marks.size();
+                        target.insert("image", asset, 0xffffffff, 1, 1);
+                        if (marks.size() == markCount) {
+                            try {
+                                File imageFile = library.asset(asset);
+                                if (imageFile.exists() && !imageFile.delete()) imageFile.deleteOnExit();
+                            } catch (IOException ignored) {}
+                            Toast.makeText(this, "当前图层不可编辑", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        Notebook.Mark last = marks.get(marks.size() - 1);
                         last.points.clear();
                         float ratio = 1;
                         try {
                             Bitmap image = media.bitmap(asset, -1);
                             ratio = image.getWidth() / (float) image.getHeight();
                         } catch (IOException ignored) {}
-                        float size = Math.min(current.pages.get(currentPage).width * .66f, 460);
-                        float x = (current.pages.get(currentPage).width - size) * .5f;
-                        float y = (current.pages.get(currentPage).height - size / ratio) * .5f;
+                        float size = Math.min(targetPage.width * .66f, 460);
+                        float x = (targetPage.width - size) * .5f;
+                        float y = (targetPage.height - size / ratio) * .5f;
                         last.points.add(new Notebook.Sample(x, y, 1));
                         last.points.add(new Notebook.Sample(x + size, y + size / ratio, 1));
-                        saveAsync(); board.invalidate();
+                        saveAsync(); target.invalidate();
                     });
                 } catch (IOException error) { main.post(() -> Toast.makeText(this, "图片导入失败", Toast.LENGTH_LONG).show()); }
             });
@@ -1407,7 +2051,14 @@ public final class MainActivity extends Activity implements Board.Events {
     }
 
     private void handleBack() {
-        if (!libraryMode) showLibrary(); else finish();
+        if (!libraryMode && !editorPanel.isEmpty()) {
+            editorPanel = "";
+            updateEditorPanelLayout();
+        } else if (!libraryMode) {
+            showLibrary();
+        } else {
+            finish();
+        }
     }
 
     @SuppressLint("GestureBackNavigation")

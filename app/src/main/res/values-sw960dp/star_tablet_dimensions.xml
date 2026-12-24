@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="library_sidebar_width">302.3984dp</dimen>
+    <dimen name="editor_sidebar_width">336dp</dimen>
+    <dimen name="editor_sidebar_level_two_width">384dp</dimen>
+    <dimen name="editor_sidebar_level_three_width">566.3984dp</dimen>
+    <dimen name="editor_sidebar_level_four_width">748.7969dp</dimen>
+    <dimen name="editor_sidebar_collapse_threshold">120dp</dimen>
+</resources>

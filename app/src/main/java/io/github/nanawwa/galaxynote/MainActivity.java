@@ -2460,10 +2460,10 @@ public final class MainActivity extends Activity implements Board.Events {
             showEditor();
         });
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_delete, "关闭全部标签页", DANGER, DANGER, 14, () -> {
-            openNoteIds.clear();
-            if (current != null) openNoteIds.add(current.id);
-            showEditor();
+        popupItem(surface, R.drawable.ui_delete, "关闭当前标签页", DANGER, DANGER, 14, () -> {
+            if (current != null) openNoteIds.remove(current.id);
+            if (openNoteIds.isEmpty()) showLibrary();
+            else openTabById(openNoteIds.get(0));
         });
         showPopup(anchor, surface, 240, true);
     }
@@ -2962,7 +2962,7 @@ public final class MainActivity extends Activity implements Board.Events {
             showMoveNotesDialog(one);
         });
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_cover, note.favorite ? "取消收藏" : "收藏", TEXT, ICON, 16, () -> {
+        popupItem(surface, R.drawable.ui_star, note.favorite ? "取消收藏" : "收藏", TEXT, ICON, 16, () -> {
             note.favorite = !note.favorite;
             saveAsync();
             renderLibrary();
@@ -4222,12 +4222,14 @@ public final class MainActivity extends Activity implements Board.Events {
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float footer = dp(14);
-            float scale = Math.min((getWidth() - dp(6)) / (float) page.width,
-                    (getHeight() - footer - dp(4)) / (float) page.height);
+            float footer = number >= 0 ? dp(14) : 0;
+            float horizontalPadding = number >= 0 ? dp(6) : 0;
+            float verticalPadding = number >= 0 ? dp(6) : dp(1);
+            float scale = Math.min((getWidth() - horizontalPadding) / (float) page.width,
+                    (getHeight() - footer - verticalPadding) / (float) page.height);
             scale = Math.max(.01f, scale);
             float left = (getWidth() - page.width * scale) * .5f;
-            float top = dp(2);
+            float top = Math.max(0, (getHeight() - footer - page.height * scale) * .5f);
             int saved = canvas.save();
             canvas.translate(left, top);
             canvas.scale(scale, scale);

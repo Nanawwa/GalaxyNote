@@ -548,7 +548,10 @@ public final class MainActivity extends Activity implements Board.Events {
         }
         item.addView(details, new LinearLayout.LayoutParams(0, -1, 1));
         item.addView(button(librarySelectMode ? (selectedNoteIds.contains(note.id) ? "✓" : "○") : "⋯",
-                v -> librarySelectMode ? toggleNoteSelection(note) : noteMenu(note, v), 48));
+                v -> {
+                    if (librarySelectMode) toggleNoteSelection(note);
+                    else noteMenu(note, v);
+                }, 48));
         return item;
     }
 

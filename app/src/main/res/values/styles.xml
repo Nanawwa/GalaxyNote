@@ -3,10 +3,10 @@
     <string name="app_name" translatable="false">GalaxyNote</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#218AC0</item>
+        <item name="android:colorAccent">#625AFF</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowBackground">#FAFAFA</item>
+        <item name="android:windowBackground">#FFFFFF</item>
     </style>
 </resources>

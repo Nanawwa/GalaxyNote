@@ -121,8 +121,6 @@ public final class MainActivity extends Activity implements Board.Events {
     private String shape = "rect";
     private boolean penOnly;
     private float eraserWidth = 18;
-    private LinearLayout pageStripRow;
-    private ScrollView pageStripScroll;
     private MediaRecorder recorder;
     private File recordingFile;
     private AlertDialog recordingDialog;
@@ -748,7 +746,11 @@ public final class MainActivity extends Activity implements Board.Events {
         loadPage();
         editorWorkspace = row();
         editorWorkspace.setBackgroundColor(PAPER_AREA);
-        editorWorkspace.addView(pageStrip(), new LinearLayout.LayoutParams(dp(106), -1));
+        if (!editorPanel.isEmpty() && !editorPanel.equals("layers")) {
+            editorPanelView = editorSidebar();
+            editorWorkspace.addView(editorPanelView,
+                    new LinearLayout.LayoutParams(editorPanelWidth(), -1));
+        }
         if (splitEditor && current.pages.size() > 1) {
             secondaryPage = Math.max(0, Math.min(secondaryPage, current.pages.size() - 1));
             if (secondaryPage == currentPage) secondaryPage = (currentPage + 1) % current.pages.size();
@@ -774,7 +776,7 @@ public final class MainActivity extends Activity implements Board.Events {
             secondaryBoard = null;
             editorWorkspace.addView(board, new LinearLayout.LayoutParams(0, -1, 1));
         }
-        if (!editorPanel.isEmpty()) {
+        if (!editorPanel.isEmpty() && editorPanel.equals("layers")) {
             editorPanelView = editorSidebar();
             editorWorkspace.addView(editorPanelView,
                     new LinearLayout.LayoutParams(editorPanelWidth(), -1));
@@ -823,7 +825,8 @@ public final class MainActivity extends Activity implements Board.Events {
         editorPanelItems = null;
         if (!editorPanel.isEmpty()) {
             editorPanelView = editorSidebar();
-            editorWorkspace.addView(editorPanelView,
+            int index = editorPanel.equals("layers") ? editorWorkspace.getChildCount() : 0;
+            editorWorkspace.addView(editorPanelView, index,
                     new LinearLayout.LayoutParams(editorPanelWidth(), -1));
         }
     }
@@ -1053,7 +1056,6 @@ public final class MainActivity extends Activity implements Board.Events {
         }
         if (primaryCanvasTitle != null) primaryCanvasTitle.setText("画布 1 · 第 " + (currentPage + 1) + " 页");
         if (secondaryCanvasTitle != null) secondaryCanvasTitle.setText("画布 2 · 第 " + (secondaryPage + 1) + " 页");
-        rebuildPageStrip();
         updateEditorPanelItems();
     }
 
@@ -1063,7 +1065,6 @@ public final class MainActivity extends Activity implements Board.Events {
         menu.getMenu().add(page.bookmarked ? "移除书签" : "添加书签").setOnMenuItemClickListener(item -> {
             page.bookmarked = !page.bookmarked;
             saveAsync();
-            rebuildPageStrip();
             updateEditorPanelItems();
             return true;
         });
@@ -1264,62 +1265,6 @@ public final class MainActivity extends Activity implements Board.Events {
             background.setCornerRadius(dp(8));
             child.setBackground(background);
         }
-    }
-
-    private View pageStrip() {
-        pageStripScroll = new ScrollView(this);
-        pageStripScroll.setVerticalScrollBarEnabled(false);
-        pageStripScroll.setBackgroundColor(PANEL);
-        rebuildPageStrip();
-        return pageStripScroll;
-    }
-
-    private void rebuildPageStrip() {
-        if (pageStripScroll == null) return;
-        pageStripRow = column();
-        pageStripRow.setPadding(dp(7), dp(8), dp(7), dp(8));
-        pageStripRow.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        pageStripRow.setBackgroundColor(PANEL);
-        TextView addPage = addText(pageStripRow, "＋", 21, v -> addPage(), -1);
-        addPage.setGravity(Gravity.CENTER);
-        addPage.setTextColor(ACCENT);
-        addPage.setContentDescription("新建页面");
-        addPage.setBackgroundColor(ACCENT_DIM);
-        addPage.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(38)));
-        for (int i = 0; i < current.pages.size(); i++) {
-            int page = i;
-            LinearLayout pageItem = column();
-            pageItem.setGravity(Gravity.CENTER_HORIZONTAL);
-            pageItem.setPadding(dp(3), dp(4), dp(3), dp(4));
-            pageItem.setBackgroundColor(i == currentPage ? ACCENT_DIM : Color.TRANSPARENT);
-            PageThumbnail thumbnail = new PageThumbnail(current.pages.get(i), i, i == currentPage);
-            thumbnail.setContentDescription("第 " + (i + 1) + " 页"
-                    + (current.pages.get(i).bookmarked ? "，已加书签" : ""));
-            pageItem.addView(thumbnail, new LinearLayout.LayoutParams(dp(76), dp(100)));
-            String pageName = current.pages.get(i).title;
-            String pageLabelText = pageName.isEmpty() ? "第 " + (i + 1) + " 页" : pageName;
-            if (current.pages.get(i).bookmarked) pageLabelText = "★ " + pageLabelText;
-            TextView pageLabel = addText(pageItem, pageLabelText, 10, null, -1);
-            pageLabel.setTextColor(i == currentPage ? ACCENT : MUTED);
-            pageLabel.setGravity(Gravity.CENTER);
-            pageLabel.setSingleLine(true);
-            pageLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            thumbnail.setOnClickListener(v -> {
-                selectEditorPage(page);
-            });
-            pageLabel.setOnClickListener(v -> selectEditorPage(page));
-            if (!pageName.isEmpty()) pageLabel.setContentDescription(pageName);
-            pageItem.setOnClickListener(v -> selectEditorPage(page));
-            pageItem.setOnLongClickListener(v -> {
-                editorPageMenu(page, v);
-                return true;
-            });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.topMargin = dp(3);
-            pageStripRow.addView(pageItem, params);
-        }
-        pageStripScroll.removeAllViews();
-        pageStripScroll.addView(pageStripRow);
     }
 
     private View editorFooter() {
@@ -2109,7 +2054,6 @@ public final class MainActivity extends Activity implements Board.Events {
                     page.bookmarked = bookmarked.isChecked();
                     board.setPage(page);
                     if (secondaryBoard != null && secondaryPage == currentPage) secondaryBoard.setPage(page);
-                    rebuildPageStrip();
                     updateEditorPanelItems();
                     saveAsync();
                 }).show();

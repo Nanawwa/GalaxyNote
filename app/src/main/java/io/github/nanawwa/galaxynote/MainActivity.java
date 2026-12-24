@@ -1485,7 +1485,10 @@ public final class MainActivity extends Activity implements Board.Events {
                     };
                     boolean tape = includeTape.isChecked();
                     int selection = range.getSelectedItemPosition();
-                    if (selection == 2) {
+                    if (selectedFormat.equals("archive")) {
+                        startExportDocument(selectedFormat, tape, currentPage,
+                                pageIndexes(current.pages.size()));
+                    } else if (selection == 2) {
                         selectExportPages(selectedFormat, tape);
                     } else if (selection == 1 || selectedFormat.equals("png")) {
                         startExportDocument(selectedFormat, tape, currentPage, new int[]{currentPage});

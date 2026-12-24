@@ -161,11 +161,19 @@ final class Media {
     }
 
     void export(Uri uri, Notebook note, int pageIndex, String format, boolean tape) throws IOException, JSONException {
+        int[] pages = format.equals("pdf") || format.equals("bitmapPdf")
+                ? allPages(note.pages.size()) : new int[]{pageIndex};
+        export(uri, note, pageIndex, pages, format, tape);
+    }
+
+    void export(Uri uri, Notebook note, int pageIndex, int[] pageIndexes, String format, boolean tape)
+            throws IOException, JSONException {
         try (OutputStream output = resolver.openOutputStream(uri, "wt")) {
             if (output == null) throw new IOException("Unable to open destination");
             switch (format) {
                 case "archive" -> writeArchive(output, note);
-                case "pdf" -> writePdf(output, note, tape);
+                case "pdf" -> writePdf(output, note, pageIndexes, tape, false);
+                case "bitmapPdf" -> writePdf(output, note, pageIndexes, tape, true);
                 case "audio" -> {
                     try (InputStream input = Files.newInputStream(library.asset(note.recordings.get(pageIndex).asset()).toPath())) {
                         transfer(input, output, MAX_FILE);
@@ -174,6 +182,12 @@ final class Media {
                 default -> writePng(output, note.pages.get(pageIndex), tape);
             }
         }
+    }
+
+    private int[] allPages(int count) {
+        int[] pages = new int[count];
+        for (int i = 0; i < count; i++) pages[i] = i;
+        return pages;
     }
 
     private void writePng(OutputStream output, Notebook.Page page, boolean tape) throws IOException {
@@ -190,19 +204,37 @@ final class Media {
         }
     }
 
-    private void writePdf(OutputStream output, Notebook note, boolean tape) throws IOException {
+    private void writePdf(OutputStream output, Notebook note, int[] pageIndexes, boolean tape, boolean bitmap)
+            throws IOException {
         Drawing drawing = new Drawing();
         PdfDocument pdf = new PdfDocument();
         try {
-            for (int i = 0; i < note.pages.size(); i++) {
-                Notebook.Page page = note.pages.get(i);
+            if (pageIndexes.length == 0) throw new IOException("Select at least one page");
+            for (int pageNumber = 0; pageNumber < pageIndexes.length; pageNumber++) {
+                int sourceIndex = pageIndexes[pageNumber];
+                if (sourceIndex < 0 || sourceIndex >= note.pages.size()) {
+                    throw new IOException("Selected page is unavailable");
+                }
+                Notebook.Page page = note.pages.get(sourceIndex);
                 RectF box = bounds(page, drawing);
                 float zoom = Math.min(1, 1600f / Math.max(box.width(), box.height()));
                 PdfDocument.PageInfo info = new PdfDocument.PageInfo.Builder(Math.max(1, Math.round(box.width() * zoom)),
-                        Math.max(1, Math.round(box.height() * zoom)), i + 1).create();
+                        Math.max(1, Math.round(box.height() * zoom)), pageNumber + 1).create();
                 PdfDocument.Page destination = pdf.startPage(info);
                 try {
-                    render(destination.getCanvas(), drawing, page, box, zoom, tape);
+                    if (bitmap) {
+                        int width = Math.max(1, Math.round(box.width() * zoom));
+                        int height = Math.max(1, Math.round(box.height() * zoom));
+                        Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                        try {
+                            render(new Canvas(image), drawing, page, box, zoom, tape);
+                            destination.getCanvas().drawBitmap(image, 0, 0, null);
+                        } finally {
+                            image.recycle();
+                        }
+                    } else {
+                        render(destination.getCanvas(), drawing, page, box, zoom, tape);
+                    }
                 } finally {
                     pdf.finishPage(destination);
                 }

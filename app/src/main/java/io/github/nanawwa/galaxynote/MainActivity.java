@@ -1389,6 +1389,10 @@ public final class MainActivity extends Activity implements Board.Events {
 
     private void editorMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("导出笔记…").setOnMenuItemClickListener(item -> {
+            exportDialog();
+            return true;
+        });
         menu.getMenu().add("导出当前页 PNG").setOnMenuItemClickListener(item -> {
             export("png", false, currentPage);
             return true;
@@ -1452,19 +1456,102 @@ public final class MainActivity extends Activity implements Board.Events {
     }
 
     private void export(String format, boolean tape, int page) {
+        int[] pages = format.equals("pdf") || format.equals("bitmapPdf")
+                ? pageIndexes(current.pages.size()) : new int[]{page};
+        startExportDocument(format, tape, page, pages);
+    }
+
+    private void exportDialog() {
+        LinearLayout form = column();
+        Spinner format = new Spinner(this);
+        format.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"矢量 PDF", "位图 PDF", "页面 PNG", "GalaxyNote 文件"}));
+        form.addView(format, new LinearLayout.LayoutParams(-1, dp(48)));
+        Spinner range = new Spinner(this);
+        range.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"整个笔记", "当前页面", "指定页面"}));
+        form.addView(range, new LinearLayout.LayoutParams(-1, dp(48)));
+        CheckBox includeTape = new CheckBox(this);
+        includeTape.setText("在导出内容中显示胶带");
+        includeTape.setChecked(true);
+        form.addView(includeTape);
+        new AlertDialog.Builder(this).setTitle("导出笔记").setView(form)
+                .setNegativeButton("取消", null).setPositiveButton("继续", (dialog, which) -> {
+                    String selectedFormat = switch (format.getSelectedItemPosition()) {
+                        case 1 -> "bitmapPdf";
+                        case 2 -> "png";
+                        case 3 -> "archive";
+                        default -> "pdf";
+                    };
+                    boolean tape = includeTape.isChecked();
+                    int selection = range.getSelectedItemPosition();
+                    if (selection == 2) {
+                        selectExportPages(selectedFormat, tape);
+                    } else if (selection == 1 || selectedFormat.equals("png")) {
+                        startExportDocument(selectedFormat, tape, currentPage, new int[]{currentPage});
+                    } else {
+                        startExportDocument(selectedFormat, tape, currentPage,
+                                pageIndexes(current.pages.size()));
+                    }
+                }).show();
+    }
+
+    private void selectExportPages(String format, boolean tape) {
+        String[] labels = new String[current.pages.size()];
+        boolean[] checked = new boolean[current.pages.size()];
+        for (int i = 0; i < labels.length; i++) {
+            Notebook.Page page = current.pages.get(i);
+            labels[i] = "第 " + (i + 1) + " 页" + (page.title.isEmpty() ? "" : " · " + page.title);
+            checked[i] = i == currentPage;
+        }
+        if (format.equals("png")) {
+            int[] selectedPage = {currentPage};
+            new AlertDialog.Builder(this).setTitle("选择导出页面")
+                    .setSingleChoiceItems(labels, currentPage, (dialog, index) -> selectedPage[0] = index)
+                    .setNegativeButton("取消", null).setPositiveButton("导出", (dialog, which) ->
+                            startExportDocument(format, tape, selectedPage[0], new int[]{selectedPage[0]}))
+                    .show();
+            return;
+        }
+        Set<Integer> selected = new HashSet<>();
+        selected.add(currentPage);
+        new AlertDialog.Builder(this).setTitle("选择导出页面")
+                .setMultiChoiceItems(labels, checked, (dialog, index, isChecked) -> {
+                    if (isChecked) selected.add(index);
+                    else selected.remove(index);
+                }).setNegativeButton("取消", null).setPositiveButton("导出", (dialog, which) -> {
+                    if (selected.isEmpty()) {
+                        Toast.makeText(this, "请至少选择一页", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    int[] pages = selected.stream().mapToInt(Integer::intValue).sorted().toArray();
+                    startExportDocument(format, tape, pages[0], pages);
+                }).show();
+    }
+
+    private int[] pageIndexes(int count) {
+        int[] pages = new int[count];
+        for (int i = 0; i < count; i++) pages[i] = i;
+        return pages;
+    }
+
+    private void startExportDocument(String format, boolean tape, int page, int[] pages) {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(format.equals("pdf") ? "application/pdf" : format.equals("archive") ? "application/zip" : "image/png");
-        intent.putExtra(Intent.EXTRA_TITLE, current.title + (format.equals("pdf") ? ".pdf" : format.equals("archive") ? ".galaxynote" : ".png"));
+        boolean pdf = format.equals("pdf") || format.equals("bitmapPdf");
+        intent.setType(pdf ? "application/pdf" : format.equals("archive") ? "application/zip" : "image/png");
+        intent.putExtra(Intent.EXTRA_TITLE, current.title + (pdf ? ".pdf" : format.equals("archive") ? ".galaxynote" : ".png"));
         startActivityForResult(intent, PICK_EXPORT);
         exportFormat = format;
         exportTape = tape;
         exportPage = page;
+        exportPages = pages;
     }
 
     private String exportFormat;
     private boolean exportTape;
     private int exportPage;
+    private int[] exportPages;
     private Board imageTargetBoard;
     private int imageTargetPage;
 
@@ -1608,6 +1695,7 @@ public final class MainActivity extends Activity implements Board.Events {
         intent.putExtra(Intent.EXTRA_TITLE, current.recordings.get(index).title() + ".m4a");
         exportFormat = "audio";
         exportPage = index;
+        exportPages = new int[]{index};
         exportTape = false;
         startActivityForResult(intent, PICK_EXPORT);
     }
@@ -2046,7 +2134,7 @@ public final class MainActivity extends Activity implements Board.Events {
         } else if (request == PICK_EXPORT) {
             io.execute(() -> {
                 try {
-                    media.export(uri, current, exportPage, exportFormat, exportTape);
+                    media.export(uri, current, exportPage, exportPages, exportFormat, exportTape);
                     main.post(() -> Toast.makeText(this, "导出完成", Toast.LENGTH_SHORT).show());
                 } catch (Exception error) { main.post(() -> Toast.makeText(this, "导出失败：" + error.getMessage(), Toast.LENGTH_LONG).show()); }
             });

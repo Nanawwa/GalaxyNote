@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="gn_accent">#7c76ff</color>
+    <color name="gn_accent_container">#2b2b4b</color>
+    <color name="gn_accent_container_soft">#202034</color>
+    <color name="gn_error">#ff6b6b</color>
+</resources>

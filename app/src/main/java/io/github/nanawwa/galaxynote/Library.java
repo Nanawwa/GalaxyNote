@@ -18,6 +18,7 @@ final class Library {
     final File assets;
     final ArrayList<Notebook> notes = new ArrayList<>();
     final ArrayList<String> folders = new ArrayList<>();
+    final ArrayList<String> tags = new ArrayList<>();
 
     Library(Context context) {
         file = new AtomicFile(new File(context.getFilesDir(), "library.json"));
@@ -35,7 +36,59 @@ final class Library {
         folders.clear();
         JSONArray savedFolders = data.optJSONArray("folders");
         if (savedFolders != null) {
-            for (int i = 0; i < savedFolders.length(); i++) folders.add(savedFolders.getString(i));
+            for (int i = 0; i < savedFolders.length(); i++) {
+                addFolderPath(savedFolders.getString(i));
+            }
+        }
+        tags.clear();
+        JSONArray savedTags = data.optJSONArray("tags");
+        if (savedTags != null) {
+            for (int i = 0; i < savedTags.length(); i++) tags.add(savedTags.getString(i));
+        }
+        ensureTagPaths();
+    }
+
+    void ensureTagPaths() {
+        ArrayList<String> savedPaths = new ArrayList<>(tags);
+        tags.clear();
+        for (String path : savedPaths) addTagPath(path);
+        for (Notebook note : notes) {
+            for (String value : note.tags.split(",")) {
+                addTagPath(value);
+            }
+        }
+    }
+
+    private void addTagPath(String path) {
+        StringBuilder parent = new StringBuilder();
+        for (String part : path == null ? new String[0] : path.split("/")) {
+            String name = part.trim();
+            if (name.isEmpty()) continue;
+            if (parent.length() > 0) parent.append('/');
+            parent.append(name);
+            String value = parent.toString();
+            if (!tags.contains(value)) tags.add(value);
+        }
+    }
+
+    void ensureFolderPaths() {
+        ArrayList<String> saved = new ArrayList<>(folders);
+        folders.clear();
+        for (String path : saved) addFolderPath(path);
+        for (Notebook note : notes) {
+            addFolderPath(note.folder);
+        }
+    }
+
+    private void addFolderPath(String path) {
+        StringBuilder parent = new StringBuilder();
+        for (String part : path == null ? new String[0] : path.split("/")) {
+            String name = part.trim();
+            if (name.isEmpty()) continue;
+            if (parent.length() > 0) parent.append('/');
+            parent.append(name);
+            String value = parent.toString();
+            if (!folders.contains(value)) folders.add(value);
         }
     }
 
@@ -43,7 +96,8 @@ final class Library {
         JSONArray data = new JSONArray();
         for (Notebook note : notes) data.put(note.encode());
         return new JSONObject().put("schema", 1).put("notes", data)
-                .put("folders", new JSONArray(folders)).toString().getBytes(StandardCharsets.UTF_8);
+                .put("folders", new JSONArray(folders)).put("tags", new JSONArray(tags))
+                .toString().getBytes(StandardCharsets.UTF_8);
     }
 
     void save(byte[] data) throws IOException {

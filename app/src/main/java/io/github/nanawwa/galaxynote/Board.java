@@ -67,6 +67,7 @@ final class Board extends View {
     float width = 4;
     boolean penOnly;
     boolean locked;
+    int canvasColor = 0xffe9edf0;
 
     Board(Context context, Events events, Drawing.Bitmaps images) {
         super(context);
@@ -85,6 +86,11 @@ final class Board extends View {
         selection.clear();
         laser = null;
         fit();
+    }
+
+    void setCanvasColor(int color) {
+        canvasColor = color;
+        invalidate();
     }
 
     Layer layer() {
@@ -281,7 +287,7 @@ final class Board extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        canvas.drawColor(0xffe9edf0);
+        canvas.drawColor(canvasColor);
         if (page == null) return;
         canvas.getClipBounds(clip);
         region.set((clip.left - offsetX) / scale, (clip.top - offsetY) / scale,

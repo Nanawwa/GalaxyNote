@@ -14,7 +14,10 @@ import io.github.nanawwa.galaxynote.Notebook.Page;
 import io.github.nanawwa.galaxynote.Notebook.Sample;
 
 final class Drawing {
-    static final String[] PAPERS = {"blank", "dot", "ruled", "grid", "cornell", "music", "isometric", "daily"};
+    static final String[] PAPERS = {
+            "blank", "dot", "ruled_narrow", "ruled_wide", "grid_small", "grid_medium",
+            "ruled", "grid", "cornell", "music", "isometric", "daily"
+    };
     static final int[] PAPER_COLORS = {0xfffffefa, 0xfff8efdb, 0xffe7f0e9, 0xffe8f1fa, 0xfff6e8ee, 0xff272c33};
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path path = new Path();
@@ -48,7 +51,14 @@ final class Drawing {
         if (page.paper.equals("blank")) return;
         paint.setColor(Color.red(page.color) < 96 ? 0xff4e5966 : 0xffcad2d8);
         paint.setStrokeWidth(0.9f);
-        float grid = page.paper.equals("ruled") || page.paper.equals("cornell") ? 32 : 24;
+        float grid = switch (page.paper) {
+            case "ruled_narrow" -> 24;
+            case "ruled_wide" -> 44;
+            case "grid_small" -> 18;
+            case "grid_medium" -> 28;
+            case "ruled", "cornell" -> 32;
+            default -> 24;
+        };
         float x0 = (float) Math.floor(area.left / grid) * grid;
         float y0 = (float) Math.floor(area.top / grid) * grid;
         switch (page.paper) {
@@ -57,7 +67,7 @@ final class Drawing {
                     for (float y = y0; y <= area.bottom; y += grid) canvas.drawCircle(x, y, 1.3f, paint);
                 }
             }
-            case "grid" -> {
+            case "grid", "grid_small", "grid_medium" -> {
                 for (float x = x0; x <= area.right; x += grid) canvas.drawLine(x, area.top, x, area.bottom, paint);
                 lines(canvas, area, y0, grid);
             }

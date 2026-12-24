@@ -13,11 +13,14 @@ final class Notebook {
     String title;
     String folder = "";
     String tags = "";
+    String kind = "note";
     int cover = COVERS[0];
     int openedPage;
+    long created = System.currentTimeMillis();
     long modified = System.currentTimeMillis();
     boolean favorite;
     boolean trashed;
+    boolean locked;
     final ArrayList<Page> pages = new ArrayList<>();
     final ArrayList<Recording> recordings = new ArrayList<>();
 
@@ -38,8 +41,10 @@ final class Notebook {
                     .put("title", recording.title).put("page", recording.page));
         }
         return new JSONObject().put("id", id).put("title", title).put("folder", folder).put("tags", tags)
-                .put("cover", cover).put("openedPage", openedPage).put("modified", modified)
-                .put("favorite", favorite).put("trashed", trashed).put("pages", encodedPages)
+                .put("kind", kind).put("cover", cover).put("openedPage", openedPage)
+                .put("created", created).put("modified", modified)
+                .put("favorite", favorite).put("trashed", trashed).put("locked", locked)
+                .put("pages", encodedPages)
                 .put("recordings", encodedRecordings);
     }
 
@@ -48,14 +53,22 @@ final class Notebook {
         note.id = data.getString("id");
         note.folder = data.optString("folder");
         note.tags = data.optString("tags");
+        note.kind = data.optString("kind", "note");
         note.cover = data.optInt("cover", COVERS[0]);
         note.openedPage = data.optInt("openedPage");
         note.modified = data.optLong("modified");
+        if (note.modified <= 0) note.modified = System.currentTimeMillis();
+        note.created = data.optLong("created", note.modified);
+        if (note.created <= 0) note.created = note.modified;
         note.favorite = data.optBoolean("favorite");
         note.trashed = data.optBoolean("trashed");
+        note.locked = data.optBoolean("locked");
         JSONArray pages = data.getJSONArray("pages");
         for (int i = 0; i < pages.length(); i++) note.pages.add(Page.decode(pages.getJSONObject(i)));
         if (note.pages.isEmpty()) note.pages.add(new Page());
+        if ("note".equals(note.kind) && !note.pages.get(0).background.isEmpty()) {
+            note.kind = note.pages.get(0).pdfPage >= 0 ? "pdf" : "image";
+        }
         JSONArray recordings = data.optJSONArray("recordings");
         if (recordings != null) {
             for (int i = 0; i < recordings.length(); i++) {
@@ -66,6 +79,21 @@ final class Notebook {
         }
         note.openedPage = Math.max(0, Math.min(note.openedPage, note.pages.size() - 1));
         return note;
+    }
+
+    Notebook duplicate() {
+        Notebook copy = new Notebook(title + " 副本");
+        copy.folder = folder;
+        copy.tags = tags;
+        copy.kind = kind;
+        copy.cover = cover;
+        copy.created = System.currentTimeMillis();
+        copy.modified = copy.created;
+        for (Page page : pages) copy.pages.add(page.copy());
+        for (Recording recording : recordings) {
+            copy.recordings.add(new Recording(recording.asset(), recording.title(), recording.page()));
+        }
+        return copy;
     }
 
     record Recording(String asset, String title, int page) {}
@@ -84,6 +112,22 @@ final class Notebook {
 
         Page() {
             layers.add(new Layer("1"));
+        }
+
+        Page copy() {
+            Page copy = new Page();
+            copy.title = title;
+            copy.paper = paper;
+            copy.background = background;
+            copy.pdfPage = pdfPage;
+            copy.color = color;
+            copy.width = width;
+            copy.height = height;
+            copy.infinite = infinite;
+            copy.bookmarked = bookmarked;
+            copy.layers.clear();
+            for (Layer layer : layers) copy.layers.add(layer.copy());
+            return copy;
         }
 
         JSONObject encode() throws JSONException {
@@ -138,6 +182,14 @@ final class Notebook {
             JSONArray marks = data.getJSONArray("marks");
             for (int i = 0; i < marks.length(); i++) layer.marks.add(Mark.decode(marks.getJSONObject(i)));
             return layer;
+        }
+
+        Layer copy() {
+            Layer copy = new Layer(name);
+            copy.visible = visible;
+            copy.locked = locked;
+            for (Mark mark : marks) copy.marks.add(mark.copy());
+            return copy;
         }
     }
 

@@ -122,6 +122,7 @@ final class Media {
         }
 
         String asset = copy(uri, pdf ? "pdf" : "image");
+        note.kind = pdf ? "pdf" : "image";
         File file = library.asset(asset);
         boolean success = false;
         try {

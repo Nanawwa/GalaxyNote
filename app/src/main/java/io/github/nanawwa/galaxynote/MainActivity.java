@@ -321,11 +321,11 @@ public final class MainActivity extends Activity implements Board.Events {
             PANEL = 0xff242424;
             PANEL_RAISED = 0xff2d2d2d;
             PAPER_AREA = 0xff232323;
-            TEXT = 0xffe0ffffff;
+            TEXT = 0xe0ffffff;
             MUTED = 0xff9a9a9a;
             ACCENT_DIM = 0xff292a45;
             DIVIDER = 0x1fffffff;
-            ICON = 0xffe0ffffff;
+            ICON = 0xe0ffffff;
             ICON_SECONDARY = 0xff9b9b9b;
             POPUP_BG = 0xff2a2a2a;
         } else {

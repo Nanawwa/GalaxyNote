@@ -43,6 +43,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -2506,7 +2507,7 @@ public final class MainActivity extends Activity implements Board.Events {
                     refreshTools();
                 });
         addRightToolbarIcon(bar, R.drawable.ui_library, "页面目录",
-                editorPanel.equals("pages") ? ACCENT : ICON, this::pageSidebar);
+                editorPanel.equals("pages") ? ACCENT : ICON, v -> pageSidebar());
         addRightToolbarIcon(bar, R.drawable.ui_layer, "图层",
                 editorPanel.equals("layers") ? ACCENT : ICON, v -> {
                     editorPanel = editorPanel.equals("layers") ? "" : "layers";
@@ -2514,7 +2515,7 @@ public final class MainActivity extends Activity implements Board.Events {
                 });
         addRightToolbarIcon(bar, R.drawable.ui_add_page, "添加页面", ICON, v -> addPage());
         addRightToolbarIcon(bar, R.drawable.ui_slide_bar, "双画布",
-                splitEditor ? ACCENT : ICON, this::toggleSplitEditor);
+                splitEditor ? ACCENT : ICON, v -> toggleSplitEditor());
         addRightToolbarIcon(bar, R.drawable.ui_settings, "页面和纸张", ICON, v -> pageSettings());
         addRightToolbarIcon(bar, R.drawable.ui_more, "更多", ICON, this::editorMenu);
         return bar;
@@ -3133,16 +3134,16 @@ public final class MainActivity extends Activity implements Board.Events {
         LinearLayout surface = popupSurface();
         popupItem(surface, R.drawable.ui_export, "导出笔记…", TEXT, ICON, 16, this::exportDialog);
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_edit, "重命名笔记", TEXT, ICON, 16, v -> renameNote());
+        popupItem(surface, R.drawable.ui_edit, "重命名笔记", TEXT, ICON, 16, () -> renameNote());
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_add_page, "新页面", TEXT, ICON, 16, v -> addPage());
+        popupItem(surface, R.drawable.ui_add_page, "新页面", TEXT, ICON, 16, () -> addPage());
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_settings, "页面和纸张", TEXT, ICON, 16, v -> pageSettings());
+        popupItem(surface, R.drawable.ui_settings, "页面和纸张", TEXT, ICON, 16, () -> pageSettings());
         popupDivider(surface, 16);
         popupItem(surface, R.drawable.ui_layer, "图层", TEXT, ICON, 16,
                 () -> openEditorPanel("layers"));
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_library, "页面目录", TEXT, ICON, 16, v -> pageSidebar());
+        popupItem(surface, R.drawable.ui_library, "页面目录", TEXT, ICON, 16, () -> pageSidebar());
         popupDivider(surface, 16);
         popupItem(surface, R.drawable.ui_check_circle, "页面书签", TEXT, ICON, 16,
                 () -> openEditorPanel("bookmarks"));
@@ -3150,9 +3151,9 @@ public final class MainActivity extends Activity implements Board.Events {
         popupItem(surface, R.drawable.ui_slide_bar, splitEditor ? "关闭双画布" : "开启双画布",
                 splitEditor ? ACCENT : TEXT, splitEditor ? ACCENT : ICON, 16, this::toggleSplitEditor);
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_mic, "录音", TEXT, ICON, 16, v -> startRecording());
+        popupItem(surface, R.drawable.ui_mic, "录音", TEXT, ICON, 16, () -> startRecording());
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_cloud, "录音列表", TEXT, ICON, 16, v -> recordingsDialog());
+        popupItem(surface, R.drawable.ui_cloud, "录音列表", TEXT, ICON, 16, () -> recordingsDialog());
         popupDivider(surface, 16);
         popupItem(surface, R.drawable.ui_lock, current.locked ? "解锁笔记" : "锁定笔记",
                 TEXT, ICON, 16, () -> {
@@ -3164,7 +3165,7 @@ public final class MainActivity extends Activity implements Board.Events {
                             Toast.LENGTH_SHORT).show();
                 });
         popupDivider(surface, 16);
-        popupItem(surface, R.drawable.ui_settings, "关于 GalaxyNote", TEXT, ICON, 16, v -> aboutDialog());
+        popupItem(surface, R.drawable.ui_settings, "关于 GalaxyNote", TEXT, ICON, 16, () -> aboutDialog());
         showPopup(anchor, surface, 240, true);
     }
 
